@@ -22,10 +22,10 @@ const AUTO_LOCK_TIMEOUT_MS = 60 * 1000;
 
 export function VaultLockOverlay() {
   const isAuthenticated = useSelector(
-    (state: RootState) => state.globalAuth.isAuthenticated
+    (state: RootState) => state.globalAuth.isAuthenticated,
   );
   const activeChild = useSelector(
-    (state: RootState) => state.globalAuth.activeChild
+    (state: RootState) => state.globalAuth.activeChild,
   );
 
   const [isLocked, setIsLocked] = useState(false);
@@ -132,7 +132,9 @@ export function VaultLockOverlay() {
             className="items-center justify-center mb-6 shadow-sm"
           >
             <Image
-              source={{ uri: (activeChild.avatarUrl || activeChild.avatarUri)! }}
+              source={{
+                uri: (activeChild.avatarUrl || activeChild.avatarUri)!,
+              }}
               style={StyleSheet.absoluteFill}
               contentFit="cover"
             />
@@ -163,12 +165,7 @@ export function VaultLockOverlay() {
           loading={isAuthenticating}
           disabled={isAuthenticating}
         />
-
-        <Text className="mt-4 font-mono text-[11px] text-ink-muted">
-          Auto-locks after 1 minute of inactivity
-        </Text>
       </View>
     </View>
   );
 }
-
