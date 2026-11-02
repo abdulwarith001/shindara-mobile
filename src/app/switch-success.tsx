@@ -19,7 +19,8 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Check, Sparkles } from "lucide-react-native";
-import { useArchiveSession } from "../data/archiveData";
+import { useSelector } from "react-redux";
+import { RootState } from "../store/store";
 import { AppButton, triggerHaptic } from "../components/ui/Button";
 
 function ConfettiParticle({ index }: { index: number }) {
@@ -87,7 +88,7 @@ function ConfettiParticle({ index }: { index: number }) {
 export default function SwitchSuccessScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { child } = useArchiveSession();
+  const child = useSelector((state: RootState) => state.globalAuth.activeChild);
 
   // Avatar scale animation
   const scale = useSharedValue(0.7);
@@ -98,7 +99,7 @@ export default function SwitchSuccessScreen() {
 
     // Auto-advance to home after 2.8 seconds
     const timer = setTimeout(() => {
-      router.replace("/(tabs)");
+      router.replace("/(tabs)/home");
     }, 2800);
 
     return () => clearTimeout(timer);
@@ -110,7 +111,7 @@ export default function SwitchSuccessScreen() {
 
   const handleDismiss = () => {
     triggerHaptic("medium");
-    router.replace("/(tabs)");
+    router.replace("/(tabs)/home");
   };
 
   return (
@@ -132,7 +133,7 @@ export default function SwitchSuccessScreen() {
 
         {/* Child Avatar with Spring Entrance */}
         <Animated.View style={avatarAnimatedStyle} className="relative mb-6">
-          {child.avatarUri ? (
+          {child?.avatarUrl || child?.avatarUri ? (
             <View
               style={{
                 width: 112,
@@ -145,7 +146,7 @@ export default function SwitchSuccessScreen() {
               }}
             >
               <Image
-                source={{ uri: child.avatarUri }}
+                source={{ uri: (child.avatarUrl || child.avatarUri)! }}
                 style={{ width: "100%", height: "100%" }}
                 contentFit="cover"
               />
@@ -153,7 +154,7 @@ export default function SwitchSuccessScreen() {
           ) : (
             <View className="h-28 w-28 items-center justify-center rounded-full border-4 border-gold bg-sand/80 shadow-lg shadow-gold/20">
               <Text className="font-serif text-5xl font-normal text-gold">
-                {child.firstName.charAt(0)}
+                {child?.firstName ? child.firstName.charAt(0) : "C"}
               </Text>
             </View>
           )}
@@ -170,11 +171,11 @@ export default function SwitchSuccessScreen() {
           className="items-center"
         >
           <Text className="font-serif text-3xl font-medium text-ink text-center tracking-tight">
-            Switched to {child.firstName}
+            Switched to {child?.firstName || "Child"}
           </Text>
           <Text className="mt-2 text-center font-sans text-sm text-ink-secondary leading-relaxed px-4">
             You are now viewing memories, voice recordings, and chapters for{" "}
-            <Text className="font-semibold text-ink">{child.firstName}</Text>.
+            <Text className="font-semibold text-ink">{child?.firstName || "your child"}</Text>.
           </Text>
         </Animated.View>
 
@@ -184,7 +185,7 @@ export default function SwitchSuccessScreen() {
           className="w-full mt-10"
         >
           <AppButton
-            label={`Open ${child.firstName}’s Archive`}
+            label={`Open ${child?.firstName || "Child"}’s Archive`}
             variant="primary"
             size="lg"
             shiny

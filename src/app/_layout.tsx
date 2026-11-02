@@ -20,32 +20,38 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect } from "react";
 import { Appearance, Linking } from "react-native";
+import { Provider, useSelector } from "react-redux";
+import { store, RootState } from "../store/store";
 import { ArchiveColors } from "../constants/theme";
+import { AuthBootstrap } from "../components/AuthBootstrap";
+import { VaultLockOverlay } from "../components/VaultLockOverlay";
 
 SplashScreen.preventAutoHideAsync();
 
-// Strictly force light mode across all native UIKit views & components
-Appearance.setColorScheme("light");
-
-export default function RootLayout() {
+function RootNavigator({
+  fontsLoaded,
+  fontError,
+}: {
+  fontsLoaded: boolean;
+  fontError: any;
+}) {
   const router = useRouter();
-  const [fontsLoaded, fontError] = useFonts({
-    PlayfairDisplay_600SemiBold,
-    PlayfairDisplay_700Bold,
-    PlayfairDisplay_700Bold_Italic,
-    DMSans_400Regular,
-    DMSans_500Medium,
-    DMSans_600SemiBold,
-    DMSans_700Bold,
-    JetBrainsMono_400Regular,
-    JetBrainsMono_500Medium,
-  });
+  const isBootstrapped = useSelector(
+    (state: RootState) => state.globalAuth.isBootstrapped
+  );
+  const isAuthenticated = useSelector(
+    (state: RootState) => state.globalAuth.isAuthenticated
+  );
 
   useEffect(() => {
-    if (fontsLoaded || fontError) {
+    Appearance.setColorScheme?.("light");
+  }, []);
+
+  useEffect(() => {
+    if ((fontsLoaded || fontError) && isBootstrapped) {
       SplashScreen.hideAsync();
     }
-  }, [fontsLoaded, fontError]);
+  }, [fontsLoaded, fontError, isBootstrapped]);
 
   // Universal Deep Link Handler for Bearer Invites (Supports exp://, shindara://, and web URLs)
   useEffect(() => {
@@ -80,7 +86,7 @@ export default function RootLayout() {
     };
   }, [fontsLoaded, router]);
 
-  if (!fontsLoaded && !fontError) {
+  if (!isBootstrapped) {
     return null;
   }
 
@@ -92,7 +98,56 @@ export default function RootLayout() {
           headerShown: false,
           contentStyle: { backgroundColor: ArchiveColors.canvas },
         }}
-      />
+      >
+        {/* Public Onboarding / Sign-in */}
+        <Stack.Screen name="index" />
+
+        {/* Authenticated App Screens */}
+        <Stack.Protected guard={isAuthenticated}>
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="welcome-success" />
+          <Stack.Screen name="moment-success" />
+          <Stack.Screen name="children" />
+          <Stack.Screen name="co-parents" />
+          <Stack.Screen name="profile" />
+          <Stack.Screen name="settings" />
+          <Stack.Screen name="switch-success" />
+          <Stack.Screen name="memory/[id]" />
+          <Stack.Screen name="future-notes" />
+          <Stack.Screen name="compose-future-note" />
+        </Stack.Protected>
+
+        {/* Shared / Invite Claim Screens */}
+        <Stack.Screen name="join/[code]" />
+        <Stack.Screen name="join-archive" />
+        <Stack.Screen name="join-declined" />
+      </Stack>
     </>
+  );
+}
+
+export default function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts({
+    PlayfairDisplay_600SemiBold,
+    PlayfairDisplay_700Bold,
+    PlayfairDisplay_700Bold_Italic,
+    DMSans_400Regular,
+    DMSans_500Medium,
+    DMSans_600SemiBold,
+    DMSans_700Bold,
+    JetBrainsMono_400Regular,
+    JetBrainsMono_500Medium,
+  });
+
+  if (!fontsLoaded && !fontError) {
+    return null;
+  }
+
+  return (
+    <Provider store={store}>
+      <AuthBootstrap />
+      <RootNavigator fontsLoaded={fontsLoaded} fontError={fontError} />
+      <VaultLockOverlay />
+    </Provider>
   );
 }

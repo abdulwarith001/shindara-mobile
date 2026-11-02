@@ -16,6 +16,7 @@ module.exports = {
         // Borders & Dividers
         "stone-line": "#E8E3DA",
         "stone-dashed": "#D8D0C2",
+        "sand-border": "#E8E3DA",
         "sage-line": "#C3DBC9",
 
         // Typography Colors
@@ -26,6 +27,7 @@ module.exports = {
         "cream-muted": "#BFB6A8",
 
         // Brand & Semantic Accents
+        gold: "#C5934B",
         ochre: "#C5934B",
         "ochre-soft": "#F4ECE0",
         sage: "#5D8C6D",

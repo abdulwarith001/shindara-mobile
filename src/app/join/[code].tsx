@@ -10,19 +10,25 @@ import { Image } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Baby,
+  BookOpen,
+  Calendar,
   Check,
-  ChevronLeft,
-  KeyRound,
+  CheckCircle2,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Feather,
+  Heart,
   Lock,
   Mail,
   Shield,
-  ShieldAlert,
   Sparkles,
   User,
   Users,
 } from "lucide-react-native";
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -34,30 +40,46 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSelector } from "react-redux";
 import { AppButton, AppInput, triggerHaptic } from "../../components/ui";
 import { ArchiveColors } from "../../constants/theme";
 import {
-  acceptInviteCode,
-  claimInviteAsNewUser,
-  lookupInviteByCode,
-  useArchiveSession,
-} from "../../data/archiveData";
+  useClaimInviteExistingMutation,
+  useClaimInviteNewUserMutation,
+  useDeclineInviteMutation,
+  useLookupInviteQuery,
+} from "../../slices/inviteApiSlice";
+import { RootState } from "../../store/store";
 
 type RoleOption = "Mother" | "Father" | "Guardian";
 
 export default function JoinCodeScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const session = useArchiveSession();
+  const isAuthenticated = useSelector(
+    (state: RootState) => state.globalAuth.isAuthenticated
+  );
   const params = useLocalSearchParams<{ code?: string; step?: string }>();
-  const rawCode = (params.code || "").trim();
+  const rawCode = (params.code || "").trim().toUpperCase();
+
+  const { data: invite, isLoading: isLookingUp } = useLookupInviteQuery(rawCode, {
+    skip: !rawCode,
+  });
+
+  const [claimInviteExisting, { isLoading: isClaimingExisting }] =
+    useClaimInviteExistingMutation();
+  const [claimInviteNewUser, { isLoading: isClaimingNewUser }] =
+    useClaimInviteNewUserMutation();
+  const [declineInviteMutation, { isLoading: isDeclining }] = useDeclineInviteMutation();
+
+  const isSubmitting = isClaimingExisting || isClaimingNewUser;
 
   // Determine flow based on session authentication state
-  const [isNewUserFlow, setIsNewUserFlow] = useState(!session.isAuthenticated);
+  const isNewUserFlow = !isAuthenticated;
 
   // Unauthenticated user step: "review" first, then "profile" after clicking Accept
   const [unauthStep, setUnauthStep] = useState<"review" | "profile">(
-    params.step === "profile" ? "profile" : "review",
+    params.step === "profile" ? "profile" : "review"
   );
 
   useEffect(() => {
@@ -71,29 +93,27 @@ export default function JoinCodeScreen() {
   const [newEmail, setNewEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<RoleOption>("Mother");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Invite lookup
-  const invite = useMemo(() => {
-    return lookupInviteByCode(rawCode);
-  }, [rawCode]);
+  const [showPassword, setShowPassword] = useState(false);
+  const [nameError, setNameError] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
 
   // 1. Accept as Existing Logged-In User
-  const handleAcceptExisting = () => {
+  const handleAcceptExisting = async () => {
     if (!invite) return;
-    setIsSubmitting(true);
     triggerHaptic("medium");
 
-    const res = acceptInviteCode(rawCode);
-    if (!res.success) {
-      setIsSubmitting(false);
-      Alert.alert("Error", res.error || "Unable to claim this invitation.");
-      return;
+    try {
+      await claimInviteExisting({ code: rawCode }).unwrap();
+      triggerHaptic("success");
+      router.replace("/switch-success");
+    } catch (err: any) {
+      triggerHaptic("warning");
+      Alert.alert(
+        "Unable to Claim Invitation",
+        err?.data?.message || err?.message || "This invitation may be invalid or already claimed."
+      );
     }
-
-    triggerHaptic("success");
-    setIsSubmitting(false);
-    router.replace("/switch-success");
   };
 
   // 2. Decline
@@ -101,72 +121,119 @@ export default function JoinCodeScreen() {
     triggerHaptic("light");
     Alert.alert(
       "Decline Invitation",
-      `Are you sure you want to decline this invitation to ${invite?.child.firstName || "this"} archive?`,
+      `Are you sure you want to decline this invitation to ${invite?.childName || "this"} archive?`,
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Decline",
           style: "destructive",
-          onPress: () => {
-            triggerHaptic("medium");
-            router.replace({
-              pathname: "/join-declined",
-              params: {
-                code: rawCode,
-                childName: invite?.child.firstName || "Child",
-                inviterName: invite?.inviterName || "The parent",
-                roleTitle: invite?.role || "Co-Parent",
-              },
-            } as any);
+          onPress: async () => {
+            try {
+              triggerHaptic("medium");
+              await declineInviteMutation({ code: rawCode }).unwrap();
+              router.replace({
+                pathname: "/join-declined",
+                params: {
+                  code: rawCode,
+                  childName: invite?.childName || "Child",
+                  inviterName: invite?.inviterName || "The parent",
+                  roleTitle: invite?.role || "Co-Parent",
+                },
+              } as any);
+            } catch (err: any) {
+              triggerHaptic("warning");
+              Alert.alert(
+                "Unable to Decline",
+                err?.data?.message || err?.message || "This invitation cannot be declined."
+              );
+            }
           },
         },
-      ],
+      ]
     );
   };
 
-  // 3. Register & Join as New User (Invited Onboarding - NO child creation!)
-  const handleRegisterAndJoin = () => {
+  // 3. Register & Join as New User
+  const handleRegisterAndJoin = async () => {
     if (!invite) return;
 
     const trimmedName = newName.trim();
-    if (!trimmedName) {
-      Alert.alert("Name Required", "Please enter your full name.");
-      return;
-    }
-
     const trimmedEmail = newEmail.trim();
+    const trimmedPassword = newPassword.trim();
+
+    let hasError = false;
+    if (!trimmedName) {
+      setNameError("Full name is required");
+      hasError = true;
+    } else {
+      setNameError("");
+    }
+
     if (!trimmedEmail) {
-      Alert.alert("Email Required", "Please enter your email address.");
+      setEmailError("Email address is required");
+      hasError = true;
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setEmailError("Please enter a valid email address");
+      hasError = true;
+    } else {
+      setEmailError("");
+    }
+
+    if (!trimmedPassword || trimmedPassword.length < 6) {
+      setPasswordError("Password must be at least 6 characters");
+      hasError = true;
+    } else {
+      setPasswordError("");
+    }
+
+    if (hasError) {
+      triggerHaptic("warning");
       return;
     }
 
-    if (!newPassword || newPassword.length < 6) {
-      Alert.alert(
-        "Password Required",
-        "Please enter a secure password of at least 6 characters.",
-      );
-      return;
+    try {
+      triggerHaptic("medium");
+      await claimInviteNewUser({
+        code: rawCode,
+        name: trimmedName,
+        email: trimmedEmail,
+        password: trimmedPassword,
+        roleLabel: newRole,
+      }).unwrap();
+
+      triggerHaptic("success");
+      router.replace("/switch-success");
+    } catch (err: any) {
+      triggerHaptic("warning");
+      const message =
+        err?.data?.message ||
+        err?.message ||
+        "Unable to create profile and claim invite.";
+
+      const lower = message.toLowerCase();
+      if (lower.includes("email") || lower.includes("exists")) {
+        setEmailError(message);
+      } else if (lower.includes("password")) {
+        setPasswordError(message);
+      } else {
+        setNameError(message);
+      }
     }
-
-    setIsSubmitting(true);
-    triggerHaptic("medium");
-
-    const res = claimInviteAsNewUser(rawCode, {
-      name: trimmedName,
-      email: trimmedEmail,
-      roleTitle: newRole,
-    });
-
-    if (!res.success) {
-      setIsSubmitting(false);
-      Alert.alert("Error", res.error || "Unable to create profile.");
-      return;
-    }
-
-    triggerHaptic("success");
-    setIsSubmitting(false);
-    router.replace("/switch-success");
   };
+
+  // ---------------------------------------------------------------------------
+  // LOADING STATE
+  // ---------------------------------------------------------------------------
+  if (isLookingUp) {
+    return (
+      <View className="flex-1 bg-canvas items-center justify-center">
+        <ActivityIndicator size="large" color={ArchiveColors.ochre} />
+        <Text className="mt-4 font-serif text-base text-ink">
+          Retrieving Family Invitation...
+        </Text>
+      </View>
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // INVALID OR EXPIRED CODE STATE
@@ -203,33 +270,23 @@ export default function JoinCodeScreen() {
           <View style={{ width: 44, height: 44 }} />
         </View>
 
-        <View className="flex-1 items-center justify-center px-8">
-          <View className="h-16 w-16 items-center justify-center rounded-2xl bg-sand/70 border border-sand-border mb-4">
-            <ShieldAlert size={28} color="#C5934B" />
+        <View className="flex-1 items-center justify-center px-6">
+          <View className="h-16 w-16 items-center justify-center rounded-full bg-sand mb-4">
+            <Lock size={26} color="#9C9488" />
           </View>
           <Text className="font-serif text-2xl font-bold text-ink text-center">
             Invitation Not Found
           </Text>
-          <Text className="font-sans text-sm text-ink-secondary text-center mt-2 leading-5">
-            The code{" "}
-            <Text className="font-mono text-ink font-semibold">
-              {rawCode || "provided"}
-            </Text>{" "}
-            is either invalid or has already been used. Please request a new
-            invite link from the archive owner.
+          <Text className="mt-2 text-center font-sans text-sm text-ink-secondary leading-relaxed max-w-xs">
+            The code “{rawCode}” is invalid, already claimed, or expired.
           </Text>
 
-          <View className="mt-8 w-full gap-3">
+          <View className="mt-8 w-full max-w-xs">
             <AppButton
-              label="Enter Code Manually"
+              label="Try Another Code"
               variant="primary"
               shiny
-              onPress={() => router.replace("/join-archive")}
-            />
-            <AppButton
-              label="Return to Dashboard"
-              variant="secondary"
-              onPress={() => router.replace("/(tabs)")}
+              onPress={() => router.replace("/join-archive" as any)}
             />
           </View>
         </View>
@@ -240,7 +297,7 @@ export default function JoinCodeScreen() {
   // ---------------------------------------------------------------------------
   // VALID INVITATION FOUND
   // ---------------------------------------------------------------------------
-  const birthYear = invite.child.birthDate?.year || 2026;
+  const birthYear = invite.childBirthYear || 2026;
 
   return (
     <KeyboardAvoidingView
@@ -319,36 +376,26 @@ export default function JoinCodeScreen() {
                   width: 60,
                   height: 60,
                   borderRadius: 30,
-                  overflow: "hidden",
                 }}
                 className="bg-sand items-center justify-center border border-sand-border"
               >
-                {invite.child.avatarUri ? (
-                  <Image
-                    source={{ uri: invite.child.avatarUri }}
-                    style={{ width: 60, height: 60, borderRadius: 30 }}
-                    contentFit="cover"
-                  />
-                ) : (
-                  <Text className="font-serif text-2xl font-bold text-ink">
-                    {invite.child.firstName.charAt(0)}
-                  </Text>
-                )}
+                <Text className="font-serif text-2xl font-bold text-ink">
+                  {invite.childName.charAt(0)}
+                </Text>
               </View>
 
               <View className="flex-1">
                 <Text className="font-serif text-xl font-bold text-ink">
-                  {invite.child.firstName}’s Archive
+                  {invite.childName}’s Archive
                 </Text>
                 <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                  {invite.child.gender === "boy" ? "Son" : "Daughter"} · Born{" "}
-                  {birthYear}
+                  Born {birthYear}
                 </Text>
 
                 <View className="mt-2 flex-row items-center gap-2">
                   <View className="rounded-full bg-sand px-2.5 py-0.5 border border-sand-border">
                     <Text className="font-mono text-[10px] text-[#A26D23] font-semibold">
-                      {invite.roleLabel}
+                      {invite.role}
                     </Text>
                   </View>
                 </View>
@@ -357,255 +404,172 @@ export default function JoinCodeScreen() {
           </View>
         )}
 
-        {/* ============================================================== */}
-        {/* CONDITIONAL BODY: STATE A (LOGGED-IN) vs STATE B (NEW USER)   */}
-        {/* ============================================================== */}
-        {!isNewUserFlow ? (
-          // ==============================================================
-          // STATE A: EXISTING LOGGED-IN USER FLOW (CARD CONTENT)
-          // ==============================================================
-          <View className="gap-5">
-            {/* Signed-in identity confirmation card */}
-            <View className="rounded-2xl border border-sand-border bg-surface p-4">
-              <View className="flex-row items-center justify-between mb-2">
-                <Text className="font-mono text-[11px] uppercase tracking-wider text-ink-muted">
-                  Current Session
-                </Text>
-                <View className="flex-row items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 border border-emerald-200">
-                  <View className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                  <Text className="font-mono text-[9px] font-semibold text-emerald-800">
-                    Logged In
-                  </Text>
-                </View>
-              </View>
-
-              <View className="flex-row items-center gap-3">
-                <View className="h-10 w-10 items-center justify-center rounded-full bg-sand">
-                  <Text className="font-serif text-base font-semibold text-ink">
-                    {session.currentParent.name.charAt(0)}
-                  </Text>
-                </View>
-                <View className="flex-1">
-                  <Text className="font-serif text-sm font-semibold text-ink">
-                    {session.currentParent.name}
-                  </Text>
-                  <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                    {session.currentParent.email}
-                  </Text>
-                </View>
-              </View>
-
-              <View className="mt-3.5 border-t border-sand-border/70 pt-3">
-                <Text className="font-sans text-xs text-ink-secondary leading-5">
-                  Accepting this invite will immediately link{" "}
-                  <Text className="font-semibold text-ink">
-                    {invite.child.firstName}
-                  </Text>{" "}
-                  to your archive switcher. You can switch between children
-                  seamlessly.
-                </Text>
-              </View>
-            </View>
-          </View>
-        ) : unauthStep === "review" ? (
-          // ==============================================================
-          // STATE B1: UNAUTHENTICATED INVITATION REVIEW (CARD CONTENT)
-          // ==============================================================
-          <View className="gap-5">
-            <View className="rounded-2xl border border-sand-border bg-surface p-4">
-              <Text className="font-serif text-base font-semibold text-ink mb-1.5">
-                Join as {invite.roleLabel}
+        {/* STEP 2: PROFILE FORM (Only for unauthenticated users after clicking accept) */}
+        {isNewUserFlow && unauthStep === "profile" && (
+          <View>
+            <View className="mb-4">
+              <Text className="font-serif text-2xl font-bold text-ink">
+                Create your archivist profile
               </Text>
-              <Text className="font-sans text-xs text-ink-secondary leading-5">
-                You’ve been invited by {invite.inviterName} to help co-author{" "}
-                {invite.child.firstName}’s Life Archive. Accept this invitation
-                to create your profile and start preserving childhood memories
-                together.
+              <Text className="font-sans text-xs text-ink-secondary mt-1">
+                Joined to {invite.childName}’s archive. No child setup required.
               </Text>
             </View>
-          </View>
-        ) : (
-          // ==============================================================
-          // STATE B2: UNAUTHENTICATED PROFILE SETUP (STARTS DIRECTLY WITH NAME)
-          // ==============================================================
-          <View className="gap-5 pt-1">
-            {/* Full Name */}
-            <AppInput
-              label="Full Name"
-              value={newName}
-              onChangeText={setNewName}
-              placeholder="e.g. Adesuwa"
-              leftIcon={<User size={18} color="#9C9488" />}
-            />
 
-            {/* Archivist Role Selector */}
-            <View>
-              <Text className="mb-2 font-sans-semibold text-[11px] uppercase tracking-[1.5px] text-ink-muted">
-                Your Role to {invite.child.firstName}
-              </Text>
-              <View className="flex-row gap-2">
-                {(["Mother", "Father", "Guardian"] as RoleOption[]).map(
-                  (role) => {
-                    const isSelected = newRole === role;
-                    return (
-                      <TouchableOpacity
-                        key={role}
-                        activeOpacity={0.7}
-                        onPress={() => {
-                          triggerHaptic("selection");
-                          setNewRole(role);
-                        }}
-                        className={`flex-1 py-3 px-2 rounded-2xl border items-center ${
-                          isSelected
-                            ? "bg-surface border-espresso"
-                            : "bg-surface/60 border-sand-border"
-                        }`}
-                      >
-                        <Text
-                          className={`font-serif text-sm ${
-                            isSelected
-                              ? "font-semibold text-ink"
-                              : "text-ink-secondary"
-                          }`}
-                        >
-                          {role}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  },
-                )}
-              </View>
+            <View className="gap-3.5 mb-6">
+              <AppInput
+                label="Your Full Name"
+                value={newName}
+                onChangeText={(val) => {
+                  setNewName(val);
+                  if (nameError) setNameError("");
+                }}
+                placeholder="e.g. Maya Lin"
+                errorText={nameError}
+                leftIcon={<User size={16} color="#9C9488" />}
+              />
+
+              <AppInput
+                label="Email Address"
+                value={newEmail}
+                onChangeText={(val) => {
+                  setNewEmail(val);
+                  if (emailError) setEmailError("");
+                }}
+                placeholder="you@example.com"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                errorText={emailError}
+                leftIcon={<Mail size={16} color="#9C9488" />}
+              />
+
+              <AppInput
+                label="Password"
+                value={newPassword}
+                onChangeText={(val) => {
+                  setNewPassword(val);
+                  if (passwordError) setPasswordError("");
+                }}
+                placeholder="At least 6 characters"
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                errorText={passwordError}
+                leftIcon={<Lock size={16} color="#9C9488" />}
+                rightElement={
+                  <Pressable
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setShowPassword((prev) => !prev);
+                    }}
+                    hitSlop={8}
+                  >
+                    {showPassword ? (
+                      <EyeOff size={16} color="#9C9488" />
+                    ) : (
+                      <Eye size={16} color="#9C9488" />
+                    )}
+                  </Pressable>
+                }
+              />
             </View>
 
-            {/* Email Address */}
-            <AppInput
-              label="Email Address"
-              value={newEmail}
-              onChangeText={setNewEmail}
-              placeholder="your.email@example.com"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              leftIcon={<Mail size={18} color="#9C9488" />}
-            />
-
-            {/* Password */}
-            <AppInput
-              label="Password"
-              value={newPassword}
-              onChangeText={setNewPassword}
-              placeholder="Create a secure password"
-              secureTextEntry
-              leftIcon={<Lock size={18} color="#9C9488" />}
-            />
+            {/* Role Selection */}
+            <Text className="mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
+              Your Role for {invite.childName}
+            </Text>
+            <View className="flex-row gap-2 mb-6">
+              {(["Mother", "Father", "Guardian"] as const).map((r) => {
+                const isSelected = newRole === r;
+                return (
+                  <TouchableOpacity
+                    key={r}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setNewRole(r);
+                    }}
+                    className={`flex-1 items-center justify-center py-3 rounded-2xl border ${
+                      isSelected
+                        ? "border-gold bg-gold/15"
+                        : "border-sand-border bg-surface"
+                    }`}
+                  >
+                    <Text
+                      className={`font-sans text-xs font-semibold ${
+                        isSelected ? "text-[#A26D23]" : "text-ink"
+                      }`}
+                    >
+                      {r}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
         )}
       </ScrollView>
 
       {/* ============================================================== */}
-      {/* FIXED BOTTOM ACTION BAR (Anchored with safe area, no top border)*/}
+      {/* FIXED BOTTOM ACTION BAR                                         */}
       {/* ============================================================== */}
       <View
         style={{
           paddingBottom: Math.max(insets.bottom, 24),
         }}
-        className="px-6 pt-3 bg-canvas"
+        className="px-6 pt-3 bg-canvas gap-2.5"
       >
-        {!isNewUserFlow ? (
-          // State A: Existing User Actions
-          <View className="gap-2.5">
+        {isNewUserFlow && unauthStep === "review" ? (
+          <>
             <AppButton
-              label={`Accept & Add ${invite.child.firstName}’s Archive`}
+              label={`Accept & Join ${invite.childName}’s Archive`}
               variant="primary"
               size="lg"
               shiny
-              leftIcon={<Check size={18} color="#FAF7F2" />}
-              onPress={handleAcceptExisting}
-              disabled={isSubmitting}
-            />
-
-            <AppButton
-              label="Decline Invitation"
-              variant="secondary"
-              size="md"
-              onPress={handleDecline}
-              disabled={isSubmitting}
-            />
-
-            <View className="items-center pt-1">
-              <Pressable
-                onPress={() => {
-                  triggerHaptic("selection");
-                  setIsNewUserFlow(true);
-                  setUnauthStep("profile");
-                }}
-                className="py-1"
-              >
-                <Text className="font-sans text-xs text-ink-secondary">
-                  Want to accept with a new profile?{" "}
-                  <Text className="font-sans-semibold text-ochre">
-                    Create Profile
-                  </Text>
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : unauthStep === "review" ? (
-          // State B1: Unauthenticated Review Actions
-          <View className="gap-2.5">
-            <AppButton
-              label="Accept Invitation"
-              variant="primary"
-              size="lg"
-              shiny
-              leftIcon={<Check size={18} color="#FAF7F2" />}
+              disabled={isDeclining}
               onPress={() => {
-                triggerHaptic("medium");
+                triggerHaptic("selection");
                 setUnauthStep("profile");
               }}
             />
-
             <AppButton
-              label="Decline Invitation"
+              label={isDeclining ? "Declining..." : "Decline Invitation"}
               variant="secondary"
               size="md"
+              loading={isDeclining}
+              disabled={isDeclining}
               onPress={handleDecline}
             />
-
-            <View className="items-center pt-1">
-              <Pressable
-                onPress={() => {
-                  triggerHaptic("selection");
-                  if (session.isAuthenticated) {
-                    setIsNewUserFlow(false);
-                  } else {
-                    router.replace("/" as any);
-                  }
-                }}
-                className="py-1"
-              >
-                <Text className="font-sans text-xs text-ink-secondary">
-                  Already have an account?{" "}
-                  <Text className="font-sans-semibold text-ochre">Sign in</Text>
-                </Text>
-              </Pressable>
-            </View>
-          </View>
+          </>
+        ) : isNewUserFlow && unauthStep === "profile" ? (
+          <AppButton
+            label={`Join ${invite.childName}’s Archive`}
+            variant="primary"
+            size="lg"
+            shiny
+            loading={isSubmitting}
+            disabled={isSubmitting}
+            onPress={handleRegisterAndJoin}
+          />
         ) : (
-          // State B2: Unauthenticated Profile Creation Action
-          <View className="gap-2.5">
+          <>
             <AppButton
-              label={
-                isSubmitting
-                  ? "Creating Profile..."
-                  : "Create Profile & Open Archive"
-              }
+              label={`Accept & Open ${invite.childName}’s Archive`}
               variant="primary"
               size="lg"
               shiny
-              onPress={handleRegisterAndJoin}
-              disabled={isSubmitting}
+              loading={isSubmitting}
+              disabled={isSubmitting || isDeclining}
+              onPress={handleAcceptExisting}
             />
-          </View>
+            <AppButton
+              label={isDeclining ? "Declining..." : "Decline Invitation"}
+              variant="secondary"
+              size="md"
+              loading={isDeclining}
+              disabled={isDeclining || isSubmitting}
+              onPress={handleDecline}
+            />
+          </>
         )}
       </View>
     </KeyboardAvoidingView>

@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { ArchiveColors } from "../../constants/theme";
+import { HapticsManager, HapticType } from "../../services/HapticsManager";
 
 export type ButtonVariant = "primary" | "ochre" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
@@ -23,7 +24,9 @@ export type HapticFeedbackType =
   | "medium"
   | "heavy"
   | "selection"
-  | "success";
+  | "success"
+  | "warning"
+  | "error";
 
 export interface AppButtonProps extends Omit<PressableProps, "children"> {
   label: string;
@@ -33,6 +36,7 @@ export interface AppButtonProps extends Omit<PressableProps, "children"> {
   rightIcon?: React.ReactNode;
   loading?: boolean;
   fullWidth?: boolean;
+  alignSelf?: "auto" | "flex-start" | "flex-end" | "center" | "stretch";
   /** Adds a 3D top specular gloss + animated diagonal shimmer sweep */
   shiny?: boolean;
   /**
@@ -44,33 +48,14 @@ export interface AppButtonProps extends Omit<PressableProps, "children"> {
 }
 
 /**
- * Safely triggers native haptic feedback on iOS/Android.
+ * Safely triggers native haptic feedback on iOS/Android, honoring user settings.
  */
 export function triggerHaptic(type: HapticFeedbackType = "medium") {
-  if (!type || Platform.OS === "web") return;
-
-  try {
-    if (type === "selection") {
-      void Haptics.selectionAsync();
-      return;
-    }
-    if (type === "success") {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      return;
-    }
-    if (type === "light") {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      return;
-    }
-    if (type === "heavy") {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-      return;
-    }
-    // Default (`true` or `"medium"`)
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-  } catch {
-    // Gracefully ignore on unsupported devices
+  if (!type || typeof type === "boolean") {
+    if (type) HapticsManager.trigger("medium");
+    return;
   }
+  HapticsManager.trigger(type as HapticType);
 }
 
 const VARIANT_CONTAINER_CLASSES: Record<ButtonVariant, string> = {
@@ -109,6 +94,7 @@ export function AppButton({
   rightIcon,
   loading = false,
   fullWidth = true,
+  alignSelf,
   shiny = false,
   haptic = "medium",
   disabled,
@@ -120,6 +106,8 @@ export function AppButton({
   const isDisabled = Boolean(disabled || loading);
   const shimmerAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(1)).current;
+  const effectiveAlignSelf =
+    alignSelf ?? (fullWidth ? "stretch" : "flex-start");
 
   useEffect(() => {
     if (!shiny || isDisabled) {
@@ -183,7 +171,7 @@ export function AppButton({
       style={{
         transform: [{ scale: scaleAnim }],
         width: fullWidth ? "100%" : undefined,
-        alignSelf: fullWidth ? "stretch" : "flex-start",
+        alignSelf: effectiveAlignSelf,
       }}
     >
       <Pressable
@@ -191,7 +179,11 @@ export function AppButton({
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         className={`relative overflow-hidden flex-row items-center justify-center rounded-full ${
-          fullWidth ? "w-full" : "self-start"
+          fullWidth
+            ? "w-full"
+            : effectiveAlignSelf === "center"
+            ? "self-center"
+            : "self-start"
         } ${VARIANT_CONTAINER_CLASSES[variant]} ${SIZE_CONTAINER_CLASSES[size]} ${
           isDisabled ? "opacity-50" : ""
         } ${className}`}

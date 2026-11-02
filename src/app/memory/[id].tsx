@@ -1,451 +1,712 @@
-import { Button, Host } from "@expo/ui/swift-ui";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
-  buttonBorderShape,
-  buttonStyle,
-  controlSize,
-  labelStyle,
-  tint,
-} from "@expo/ui/swift-ui/modifiers";
-import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
-import { Image } from "expo-image";
-import { useVideoPlayer, VideoView } from "expo-video";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import {
-  Calendar,
-  Clock,
-  Heart,
-  Link2,
-  MapPin,
-  Pause,
-  Play,
-  Plus,
-} from "lucide-react-native";
-import React, { useEffect, useMemo, useState } from "react";
-import {
+  ActionSheetIOS,
+  Alert,
+  FlatList,
+  Keyboard,
   Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
+  RefreshControl,
   Text,
+  TouchableOpacity,
+  useWindowDimensions,
   View,
 } from "react-native";
-import Animated, { Easing, FadeIn, FadeInDown } from "react-native-reanimated";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { triggerHaptic } from "../../components/ui";
-import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
-import {
-  getConnectedMomentsForNode,
-  useArchiveSession,
-} from "../../data/archiveData";
+import { useSelector } from "react-redux";
+import { MenuAction } from "@expo/ui/community/menu";
+
+import { RootState } from "../../store/store";
+import { ArchiveColors } from "../../constants/theme";
 import { getChildPronouns, MomentItem } from "../../data/types";
+import { MemoryDetailSkeleton, triggerHaptic } from "../../components/ui";
+import {
+  useDeleteMemoryMutation,
+  useDeleteMomentMutation,
+  useGetMemoryByIdQuery,
+  useUpdateMemoryMutation,
+  useUpdateMomentMutation,
+} from "../../slices/memoryApiSlice";
 
-const LUXURY_EASING = Easing.bezier(0.22, 1, 0.36, 1);
+import {
+  ChapterHeader,
+  ChapterPrologueLeaf,
+  ChapterToolbar,
+  EditChapterModal,
+  EditMomentModal,
+  MomentNovelLeaf,
+  MosaicGridView,
+} from "../../components/memory";
+import { ShareMomentModal } from "../../components/share/ShareMomentModal";
 
-function DetailAudioPlayer({
-  uri,
-  peaks = [0.3, 0.5, 0.8, 0.6, 0.9, 0.7, 0.4, 0.85, 0.65, 0.45],
-  durationSeconds = 14,
-}: {
-  uri?: string;
-  peaks?: number[];
-  durationSeconds?: number;
-}) {
-  const player = useAudioPlayer(uri ?? "", { updateInterval: 80 });
-  const playerStatus = useAudioPlayerStatus(player);
-  const [isPlayingSimulated, setIsPlayingSimulated] = useState(false);
-  const [currentBar, setCurrentBar] = useState(0);
-
-  const isRealAudio = !!uri;
-  const isPlaying = isRealAudio ? playerStatus.playing : isPlayingSimulated;
-
-  useEffect(() => {
-    if (isRealAudio && !playerStatus.playing && playerStatus.currentTime > 0) {
-      const maxDur = playerStatus.duration || durationSeconds;
-      if (playerStatus.currentTime >= maxDur - 0.15) {
-        player.seekTo(0);
-      }
-    }
-  }, [
-    isRealAudio,
-    playerStatus.playing,
-    playerStatus.currentTime,
-    playerStatus.duration,
-    durationSeconds,
-  ]);
-
-  useEffect(() => {
-    if (!isPlaying) return;
-    const interval = setInterval(() => {
-      setCurrentBar((prev) => {
-        if (prev >= peaks.length - 1) {
-          if (!isRealAudio) setIsPlayingSimulated(false);
-          return 0;
-        }
-        return prev + 1;
-      });
-    }, 280);
-    return () => clearInterval(interval);
-  }, [isPlaying, isRealAudio, peaks.length]);
-
-  const togglePlay = async () => {
-    triggerHaptic("selection");
-    if (isRealAudio) {
-      if (isPlaying) {
-        player.pause();
-      } else {
-        if (
-          playerStatus.currentTime >= durationSeconds - 0.2 ||
-          (playerStatus.duration &&
-            playerStatus.currentTime >= playerStatus.duration - 0.2)
-        ) {
-          await player.seekTo(0);
-        }
-        player.play();
-      }
-    } else {
-      setIsPlayingSimulated((prev) => !prev);
-    }
-  };
-
-  return (
-    <View className="mt-4 flex-row items-center rounded-2xl bg-canvas p-3.5 border border-stone-line">
-      <Pressable
-        onPress={togglePlay}
-        className="mr-3.5 h-11 w-11 items-center justify-center rounded-full bg-espresso active:scale-95"
-      >
-        {isPlaying ? (
-          <Pause size={17} color={ArchiveColors.cream} fill={ArchiveColors.cream} />
-        ) : (
-          <Play
-            size={17}
-            color={ArchiveColors.cream}
-            fill={ArchiveColors.cream}
-            style={{ marginLeft: 2 }}
-          />
-        )}
-      </Pressable>
-
-      <View className="flex-1 flex-row items-center justify-between h-9 px-1">
-        {peaks.map((p, idx) => {
-          const isPlayed = isPlaying && idx <= currentBar;
-          return (
-            <View
-              key={idx}
-              style={{
-                height: Math.max(6, Math.round(p * 28)),
-                width: 3.5,
-                borderRadius: 999,
-                backgroundColor: isPlayed
-                  ? ArchiveColors.ochre
-                  : ArchiveColors.stoneDashed,
-              }}
-            />
-          );
-        })}
-      </View>
-
-      <Text className="ml-3 font-mono-medium text-xs text-ink-secondary">
-        0:{String(durationSeconds).padStart(2, "0")}
-      </Text>
-    </View>
-  );
-}
-
-function DetailVideoBlock({ uri, caption }: { uri: string; caption?: string }) {
-  const player = useVideoPlayer(uri, (p) => {
-    p.loop = true;
-  });
-
-  return (
-    <View className="mb-6 overflow-hidden rounded-[32px] bg-sand border border-stone-line">
-      <View className="h-72 w-full bg-espresso">
-        <VideoView
-          player={player}
-          style={StyleSheet.absoluteFill}
-          nativeControls
-          allowsPictureInPicture
-          contentFit="cover"
-        />
-      </View>
-      {caption ? (
-        <View className="p-4 bg-surface">
-          <Text className="font-sans text-xs text-ink-secondary">{caption}</Text>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function RenderMomentBlock({
-  moment,
-  childName,
-  possessivePronoun = "Her",
-}: {
-  moment: MomentItem;
-  childName: string;
-  possessivePronoun?: string;
-}) {
-  if (moment.kind === "video" && moment.mediaUri) {
-    return <DetailVideoBlock uri={moment.mediaUri} caption={moment.caption} />;
-  }
-
-  if (moment.kind === "image") {
-    return (
-      <View className="mb-6 h-72 w-full overflow-hidden rounded-[32px] bg-sand shadow-sm">
-        <Image
-          source={
-            moment.mediaUri
-              ? { uri: moment.mediaUri }
-              : moment.assetKey === "hero"
-              ? ArchiveAssets.onboarding.hero
-              : ArchiveAssets.onboarding.connected
-          }
-          style={StyleSheet.absoluteFill}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-        />
-        {moment.caption ? (
-          <View className="absolute bottom-3 left-3 right-3 rounded-xl bg-espresso/70 px-3 py-1.5">
-            <Text className="font-sans text-xs text-cream">{moment.caption}</Text>
-          </View>
-        ) : null}
-      </View>
-    );
-  }
-
-  if (moment.kind === "quote") {
-    return (
-      <View className="mb-6 rounded-3xl bg-ochre-soft/60 p-5 border border-stone-line">
-        <Text className="font-serif-italic text-[26px] leading-[34px] text-ink">
-          “{moment.verbatimQuote}”
-        </Text>
-        {moment.quoteContext ? (
-          <Text className="mt-2 font-sans text-xs leading-[18px] text-ink-secondary">
-            — Spoken by {childName} ({moment.quoteContext})
-          </Text>
-        ) : null}
-      </View>
-    );
-  }
-
-  if (moment.kind === "audio") {
-    return (
-      <View className="mb-6 rounded-3xl bg-surface p-5 border border-stone-line">
-        <Text className="font-serif text-lg text-ink">
-          {possessivePronoun} Voice Recording
-        </Text>
-        {moment.quoteContext ? (
-          <Text className="mt-1 font-sans text-xs text-ink-secondary">
-            {moment.quoteContext}
-          </Text>
-        ) : null}
-        <DetailAudioPlayer
-          uri={moment.mediaUri}
-          peaks={moment.waveformPeaks}
-          durationSeconds={moment.audioDurationSeconds}
-        />
-      </View>
-    );
-  }
-
-  return (
-    <View className="mb-6 rounded-2xl bg-surface p-4 border border-stone-line">
-      <Text className="font-sans text-base leading-[26px] text-ink">
-        {moment.textBody}
-      </Text>
-    </View>
-  );
-}
+type ViewMode = "novel" | "grid";
 
 export default function MemoryDetailScreen() {
   const insets = useSafeAreaInsets();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const router = useRouter();
   const params = useLocalSearchParams<{ id: string }>();
-  const { child, nodes } = useArchiveSession();
+  const child = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const user = useSelector((state: RootState) => state.globalAuth.user);
 
-  const node = useMemo(
-    () => nodes.find((n) => n._id === params.id) ?? nodes[0],
-    [nodes, params.id]
+  // Single Source of Truth: Memory Query
+  const {
+    data: node,
+    isLoading: isLoadingNode,
+    refetch,
+  } = useGetMemoryByIdQuery(params.id || "", { skip: !params.id });
+
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefresh = useCallback(async () => {
+    if (!params.id || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await refetch().unwrap();
+    } catch {
+      // Handled gracefully
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [params.id, isRefreshing, refetch]);
+
+  const refreshControlElement = useMemo(
+    () => (
+      <RefreshControl
+        refreshing={isRefreshing}
+        onRefresh={handleRefresh}
+        tintColor={ArchiveColors.ochre}
+        colors={[ArchiveColors.ochre]}
+      />
+    ),
+    [isRefreshing, handleRefresh]
   );
 
-  const connectedMoments = useMemo(
-    () => (node ? getConnectedMomentsForNode(node._id) : []),
-    [node]
-  );
+  const [updateMemory, { isLoading: isUpdatingMemory }] =
+    useUpdateMemoryMutation();
+  const [deleteMemory] = useDeleteMemoryMutation();
+  const [updateMoment, { isLoading: isUpdatingMoment }] =
+    useUpdateMomentMutation();
+  const [deleteMoment] = useDeleteMomentMutation();
+
+  // Mode: "novel" (default) or "grid"
+  const [viewMode, setViewMode] = useState<ViewMode>("novel");
+  const [activePageIndex, setActivePageIndex] = useState(0);
+  const [selectedPageIndex, setSelectedPageIndex] = useState(0);
+
+  // Search & Filter State
+  const [isSearchActive, setIsSearchActive] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterKind, setFilterKind] = useState<string>("all");
+
+  // Edit Chapter Modal State
+  const [isEditChapterOpen, setIsEditChapterOpen] = useState(false);
+  const [chapterTitle, setChapterTitle] = useState("");
+  const [chapterDescription, setChapterDescription] = useState("");
+  const [chapterLocation, setChapterLocation] = useState("");
+
+  // Edit Moment Modal State
+  const [editingMoment, setEditingMoment] = useState<MomentItem | null>(null);
+  const [momentCaption, setMomentCaption] = useState("");
+  const [momentVerbatimQuote, setMomentVerbatimQuote] = useState("");
+  const [momentQuoteContext, setMomentQuoteContext] = useState("");
+  const [momentTextBody, setMomentTextBody] = useState("");
+
+  // Share Keepsake Modal State
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   const pronouns = useMemo(
-    () => getChildPronouns(child.gender),
-    [child.gender]
+    () => getChildPronouns(child?.gender || "girl"),
+    [child?.gender]
   );
 
-  if (!node) {
+  // Filtered Moments based on search & filter
+  const displayedMoments = useMemo(() => {
+    if (!node?.moments) return [];
+    let list = [...node.moments];
+
+    if (filterKind !== "all") {
+      list = list.filter((m) => m.kind === filterKind);
+    }
+
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(
+        (m) =>
+          m.caption?.toLowerCase().includes(q) ||
+          m.verbatimQuote?.toLowerCase().includes(q) ||
+          m.textBody?.toLowerCase().includes(q) ||
+          m.quoteContext?.toLowerCase().includes(q)
+      );
+    }
+
+    return list;
+  }, [node?.moments, filterKind, searchQuery]);
+
+  // Book pages: Page 0 is Prologue/Title leaf; Pages 1..N are moments
+  const bookPages = useMemo(() => {
+    const pages: Array<
+      | { id: string; type: "prologue" }
+      | { id: string; type: "moment"; moment: MomentItem }
+    > = [
+      { id: "prologue", type: "prologue" as const },
+      ...displayedMoments.map((m) => ({
+        id: m._id,
+        type: "moment" as const,
+        moment: m,
+      })),
+    ];
+    return pages;
+  }, [displayedMoments]);
+
+  const currentLeaf = bookPages[activePageIndex];
+  const currentMoment =
+    currentLeaf?.type === "moment" ? currentLeaf.moment : null;
+
+  // Reset to Chapter Cover on focus / reopening screen
+  useFocusEffect(
+    useCallback(() => {
+      Keyboard.dismiss();
+      setActivePageIndex(0);
+      setSelectedPageIndex(0);
+      setViewMode("novel");
+    }, [params.id])
+  );
+
+  // Synchronized active page tracking
+  const onViewableItemsChanged = useRef<
+    (info: { viewableItems: any[]; changed: any[] }) => void
+  >(({ viewableItems }) => {
+    if (viewableItems.length > 0 && viewableItems[0]?.index != null) {
+      setActivePageIndex(viewableItems[0].index);
+    }
+  }).current;
+
+  const viewabilityConfig = useRef({
+    itemVisiblePercentThreshold: 50,
+  }).current;
+
+  // Grid to Novel Transition: mounts FlatList directly at the selected page
+  const handleSelectMomentFromGrid = (index: number) => {
+    triggerHaptic("selection");
+    const targetPage = index + 1; // index 0 is Prologue
+    setSelectedPageIndex(targetPage);
+    setActivePageIndex(targetPage);
+    setViewMode("novel");
+  };
+
+  // Prepopulate chapter edit modal
+  const handleOpenEditChapter = () => {
+    if (!node) return;
+    setChapterTitle(node.title || "");
+    setChapterDescription(node.description || "");
+    setChapterLocation(node.locationName || "");
+    setIsEditChapterOpen(true);
+  };
+
+  // Open Edit Moment Modal
+  const handleOpenEditMoment = (moment: MomentItem) => {
+    setEditingMoment(moment);
+    setMomentCaption(moment.caption || "");
+    setMomentVerbatimQuote(moment.verbatimQuote || "");
+    setMomentQuoteContext(moment.quoteContext || "");
+    setMomentTextBody(moment.textBody || "");
+  };
+
+  // Delete Moment Confirmation
+  const handleDeleteMoment = (moment: MomentItem) => {
+    Alert.alert(
+      "Delete Moment",
+      "Are you sure you want to remove this moment from the chapter?",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              triggerHaptic("medium");
+              await deleteMoment({
+                momentId: moment._id,
+                memoryId: node?._id,
+              }).unwrap();
+            } catch (err: any) {
+              Alert.alert(
+                "Could not delete moment",
+                err?.data?.message || "Please check your network and try again."
+              );
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // Delete Chapter Confirmation
+  const handleDeleteChapter = () => {
+    if (!node) return;
+    Alert.alert(
+      "Delete Chapter",
+      `Are you sure you want to delete "${node.title}" and its moments? This action cannot be undone.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete Chapter",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              triggerHaptic("heavy");
+              await deleteMemory(node._id).unwrap();
+              router.replace("/(tabs)/home");
+            } catch (err: any) {
+              Alert.alert(
+                "Could not delete chapter",
+                err?.data?.message || "Please check your network and try again."
+              );
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // Save Chapter Changes
+  const handleSaveChapter = async () => {
+    if (!node) return;
+    if (!chapterTitle.trim()) {
+      Alert.alert("Title Required", "Please provide a title for this chapter.");
+      return;
+    }
+    try {
+      Keyboard.dismiss();
+      triggerHaptic("medium");
+      await updateMemory({
+        id: node._id,
+        body: {
+          title: chapterTitle.trim(),
+          description: chapterDescription.trim() || undefined,
+          locationName: chapterLocation.trim() || undefined,
+        },
+      }).unwrap();
+      setIsEditChapterOpen(false);
+    } catch (err: any) {
+      Alert.alert(
+        "Could not update chapter",
+        err?.data?.message || "Please check your network and try again."
+      );
+    }
+  };
+
+  // Save Moment Changes
+  const handleSaveMoment = async () => {
+    if (!editingMoment || !node) return;
+    try {
+      Keyboard.dismiss();
+      triggerHaptic("medium");
+      await updateMoment({
+        momentId: editingMoment._id,
+        memoryId: node._id,
+        body: {
+          caption: momentCaption.trim() || undefined,
+          verbatimQuote: momentVerbatimQuote.trim() || undefined,
+          quoteContext: momentQuoteContext.trim() || undefined,
+          textBody: momentTextBody.trim() || undefined,
+        },
+      }).unwrap();
+      setEditingMoment(null);
+    } catch (err: any) {
+      Alert.alert(
+        "Could not update moment",
+        err?.data?.message || "Please check your network and try again."
+      );
+    }
+  };
+
+  // Filter Native Menu Actions
+  const filterMenuActions: MenuAction[] = useMemo(
+    () => [
+      {
+        id: "all",
+        title: "All Moments",
+        state: filterKind === "all" ? "on" : "off",
+        image: "sparkles",
+      },
+      {
+        id: "image",
+        title: "Photos",
+        state: filterKind === "image" ? "on" : "off",
+        image: "photo",
+      },
+      {
+        id: "video",
+        title: "Videos",
+        state: filterKind === "video" ? "on" : "off",
+        image: "video",
+      },
+      {
+        id: "audio",
+        title: "Voice Notes",
+        state: filterKind === "audio" ? "on" : "off",
+        image: "mic",
+      },
+      {
+        id: "quote",
+        title: "Quotes",
+        state: filterKind === "quote" ? "on" : "off",
+        image: "quote.bubble",
+      },
+      {
+        id: "text",
+        title: "Stories & Notes",
+        state: filterKind === "text" ? "on" : "off",
+        image: "doc.text",
+      },
+    ],
+    [filterKind]
+  );
+
+  // Role-based permission evaluation
+  const userAccessRole = child?.userAccessRole || "co_parent";
+  const isViewer = userAccessRole === "viewer" || child?.isReadOnly === true;
+  const isContributor = userAccessRole === "contributor";
+  const isCreatorOrCoParent =
+    userAccessRole === "creator" || userAccessRole === "co_parent";
+
+  const canEditCurrentLeaf = useMemo(() => {
+    if (isViewer) return false;
+    if (isCreatorOrCoParent) return true;
+    if (isContributor) {
+      if (currentLeaf?.type === "prologue") {
+        return String(node?.capturedBy?.memberId) === String(user?._id);
+      }
+      return String(currentMoment?.capturedBy?.memberId) === String(user?._id);
+    }
+    return false;
+  }, [
+    isViewer,
+    isCreatorOrCoParent,
+    isContributor,
+    currentLeaf?.type,
+    node?.capturedBy?.memberId,
+    currentMoment?.capturedBy?.memberId,
+    user?._id,
+  ]);
+
+  const canDeleteCurrentLeaf = canEditCurrentLeaf;
+
+  // Chapter Actions Native ActionSheet
+  const handleOpenChapterMenu = () => {
+    triggerHaptic("selection");
+    const options: string[] = ["Cancel", "Share Keepsake Card"];
+    let addIndex = -1;
+    let editIndex = -1;
+    let deleteIndex = -1;
+
+    if (!isViewer) {
+      options.push("Add Moment to Chapter");
+      addIndex = options.length - 1;
+    }
+    if (canEditCurrentLeaf) {
+      options.push("Edit Chapter Details");
+      editIndex = options.length - 1;
+    }
+    if (canDeleteCurrentLeaf) {
+      options.push("Delete Chapter");
+      deleteIndex = options.length - 1;
+    }
+
+    if (Platform.OS === "ios") {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          options,
+          destructiveButtonIndex: deleteIndex !== -1 ? deleteIndex : undefined,
+          cancelButtonIndex: 0,
+          title: "Chapter Actions",
+        },
+        (buttonIndex) => {
+          if (buttonIndex === 1) {
+            triggerHaptic("medium");
+            setIsShareModalOpen(true);
+          } else if (buttonIndex === addIndex) {
+            triggerHaptic("medium");
+            router.push({
+              pathname: "/(tabs)/capture",
+              params: { memoryId: node?._id },
+            });
+          } else if (buttonIndex === editIndex) {
+            triggerHaptic("light");
+            handleOpenEditChapter();
+          } else if (buttonIndex === deleteIndex) {
+            handleDeleteChapter();
+          }
+        }
+      );
+    } else {
+      Alert.alert("Chapter Actions", undefined, [
+        {
+          text: "Share Keepsake Card",
+          onPress: () => setIsShareModalOpen(true),
+        },
+        ...(!isViewer
+          ? [
+              {
+                text: "Add Moment to Chapter",
+                onPress: () =>
+                  router.push({
+                    pathname: "/(tabs)/capture",
+                    params: { memoryId: node?._id },
+                  }),
+              },
+            ]
+          : []),
+        ...(canEditCurrentLeaf
+          ? [
+              {
+                text: "Edit Chapter Details",
+                onPress: handleOpenEditChapter,
+              },
+            ]
+          : []),
+        ...(canDeleteCurrentLeaf
+          ? [
+              {
+                text: "Delete Chapter",
+                style: "destructive" as const,
+                onPress: handleDeleteChapter,
+              },
+            ]
+          : []),
+        { text: "Cancel", style: "cancel" },
+      ]);
+    }
+  };
+
+  if (isLoadingNode && !node) {
     return (
-      <View style={{ paddingTop: insets.top + 20 }} className="flex-1 bg-canvas px-6">
-        <Text className="font-serif text-xl text-ink">Memory not found</Text>
+      <View className="flex-1 bg-canvas">
+        <MemoryDetailSkeleton />
       </View>
     );
   }
 
+  if (!node) {
+    return (
+      <View
+        style={{ paddingTop: insets.top + 20 }}
+        className="flex-1 bg-canvas px-6 items-center justify-center"
+      >
+        <Text className="font-serif text-xl text-ink">Chapter not found</Text>
+        <Text className="mt-2 text-center font-sans text-xs text-ink-secondary">
+          This chapter may have been removed or is pending sync.
+        </Text>
+        <TouchableOpacity
+          onPress={() => router.back()}
+          className="mt-6 rounded-full bg-sand px-5 py-2.5"
+        >
+          <Text className="font-sans text-sm font-semibold text-ink">
+            Back to Archive
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  // Cover visual: Photo first, then video preview (aligned with home.tsx)
+  const imageMoment = node.moments?.find((m) => m.kind === "image");
+  const videoMoment = node.moments?.find((m) => m.kind === "video");
+
+  const coverImageUri = imageMoment?.mediaUrl || imageMoment?.mediaUri || null;
+  const coverVideoUri = videoMoment?.mediaUrl || videoMoment?.mediaUri || null;
+  const coverAssetKey = imageMoment?.assetKey || null;
+
   return (
     <View className="flex-1 bg-canvas">
-      {/* Top Floating Action Bar */}
-      <View
-        style={{
-          position: "absolute",
-          top: insets.top + 6,
-          left: 20,
-          right: 20,
-          zIndex: 40,
+      {/* 1. TOP HEADER (Navigation + Actions + Search) */}
+      <ChapterHeader
+        viewMode={viewMode}
+        onToggleViewMode={() => {
+          if (viewMode === "novel") {
+            setViewMode("grid");
+          } else {
+            setSelectedPageIndex(0);
+            setActivePageIndex(0);
+            setViewMode("novel");
+          }
         }}
-        className="flex-row items-center justify-between"
-      >
-        <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <Button
-              label="Back"
-              systemImage="chevron.left"
-              onPress={() => {
-                triggerHaptic("light");
-                router.back();
-              }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+        onBack={() => router.back()}
+        onOpenMenu={handleOpenChapterMenu}
+        isSearchActive={isSearchActive}
+        setIsSearchActive={setIsSearchActive}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        filterKind={filterKind}
+        setFilterKind={setFilterKind}
+        filterMenuActions={filterMenuActions}
+        topInset={insets.top + 8}
+      />
+
+      {/* 2. VIEW 1: NOVEL BOOK READER */}
+      {viewMode === "novel" ? (
+        <View className="flex-1" style={{ paddingTop: insets.top + 60 }}>
+          <FlatList
+            key={`novel_book_${selectedPageIndex}_${displayedMoments.length}`}
+            data={bookPages}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            keyExtractor={(item) => item.id}
+            initialScrollIndex={selectedPageIndex}
+            getItemLayout={(_, index) => ({
+              length: screenWidth,
+              offset: screenWidth * index,
+              index,
+            })}
+            onScrollToIndexFailed={(info) => {
+              // Graceful recovery: FlatList renders on frame 1
+            }}
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={viewabilityConfig}
+            renderItem={({ item }) => {
+              if (item.type === "prologue") {
+                return (
+                  <ChapterPrologueLeaf
+                    node={node}
+                    screenWidth={screenWidth}
+                    screenHeight={screenHeight}
+                    bottomInset={insets.bottom}
+                    coverImageUri={coverImageUri}
+                    coverVideoUri={coverVideoUri}
+                    assetKey={coverAssetKey}
+                    refreshControl={refreshControlElement}
+                  />
+                );
+              }
+
+              return (
+                <MomentNovelLeaf
+                  moment={item.moment}
+                  screenWidth={screenWidth}
+                  screenHeight={screenHeight}
+                  bottomInset={insets.bottom}
+                  possessiveCapitalizedPronoun={
+                    pronouns.possessiveCapitalized
+                  }
+                  refreshControl={refreshControlElement}
+                />
+              );
+            }}
+          />
+
+          {/* IPHONE PHOTOS-STYLE BOTTOM ACTION TOOLBAR */}
+          <ChapterToolbar
+            currentLeafType={currentLeaf?.type}
+            currentPageIndex={activePageIndex}
+            totalMomentsCount={displayedMoments.length}
+            bottomInset={insets.bottom}
+            canEdit={canEditCurrentLeaf}
+            canDelete={canDeleteCurrentLeaf}
+            onShare={() => {
+              setIsShareModalOpen(true);
+            }}
+            onEdit={() => {
+              if (currentLeaf?.type === "prologue") {
+                handleOpenEditChapter();
+              } else if (currentMoment) {
+                handleOpenEditMoment(currentMoment);
+              }
+            }}
+            onDelete={() => {
+              if (currentLeaf?.type === "prologue") {
+                handleDeleteChapter();
+              } else if (currentMoment) {
+                handleDeleteMoment(currentMoment);
+              }
+            }}
+          />
         </View>
+      ) : (
+        /* 3. VIEW 2: GALLERY MOSAIC */
+        <MosaicGridView
+          moments={displayedMoments}
+          screenWidth={screenWidth}
+          topInset={insets.top}
+          bottomInset={insets.bottom}
+          hasMoreMoments={false}
+          isFetchingMoments={false}
+          onEndReached={() => {}}
+          onSelectMoment={handleSelectMomentFromGrid}
+          refreshControl={refreshControlElement}
+        />
+      )}
 
-        <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <Button
-              label="Favorite"
-              systemImage="heart"
-              onPress={() => triggerHaptic("medium")}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
-        </View>
-      </View>
+      {/* 4. EDIT CHAPTER MODAL */}
+      <EditChapterModal
+        visible={isEditChapterOpen}
+        onClose={() => setIsEditChapterOpen(false)}
+        onSave={handleSaveChapter}
+        isSaving={isUpdatingMemory}
+        title={chapterTitle}
+        setTitle={setChapterTitle}
+        description={chapterDescription}
+        setDescription={setChapterDescription}
+        location={chapterLocation}
+        setLocation={setChapterLocation}
+      />
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{
-          paddingTop: insets.top + 60,
-          paddingBottom: insets.bottom + 40,
-          paddingHorizontal: 22,
-        }}
-      >
-        {/* Exact Age & Date Bar */}
-        <Animated.View
-          entering={FadeInDown.delay(60).duration(420).easing(LUXURY_EASING)}
-          className="mb-3 flex-row items-center justify-between"
-        >
-          <View className="flex-row items-center rounded-full bg-sand px-3 py-1.5">
-            <Calendar size={12} color={ArchiveColors.ochre} />
-            <Text className="ml-1.5 font-mono-medium text-xs text-ink">
-              Age {node.ageAtCapture.formatted}
-            </Text>
-          </View>
+      {/* 5. EDIT MOMENT MODAL */}
+      <EditMomentModal
+        moment={editingMoment}
+        onClose={() => setEditingMoment(null)}
+        onSave={handleSaveMoment}
+        isSaving={isUpdatingMoment}
+        caption={momentCaption}
+        setCaption={setMomentCaption}
+        verbatimQuote={momentVerbatimQuote}
+        setVerbatimQuote={setMomentVerbatimQuote}
+        quoteContext={momentQuoteContext}
+        setQuoteContext={setMomentQuoteContext}
+        textBody={momentTextBody}
+        setTextBody={setMomentTextBody}
+      />
 
-          <Text className="font-mono text-xs text-ink-muted">
-            {node.displayDate}
-          </Text>
-        </Animated.View>
-
-        {/* Memory Title */}
-        <Animated.View
-          entering={FadeInDown.delay(100).duration(440).easing(LUXURY_EASING)}
-        >
-          <Text className="font-serif text-[30px] leading-[38px] text-ink mb-2">
-            {node.title}
-          </Text>
-          {node.description ? (
-            <Text className="font-sans text-sm leading-[22px] text-ink-secondary mb-4">
-              {node.description}
-            </Text>
-          ) : null}
-        </Animated.View>
-
-        {/* Location & Parent Byline */}
-        <Animated.View
-          entering={FadeInDown.delay(140).duration(440).easing(LUXURY_EASING)}
-          className="mb-6 flex-row items-center flex-wrap"
-        >
-          <View className="mr-4 flex-row items-center">
-            <Clock size={12} color={ArchiveColors.inkMuted} />
-            <Text className="ml-1.5 font-sans text-xs text-ink-muted">
-              Captured by {node.capturedBy.name} ({node.capturedBy.roleTitle})
-            </Text>
-          </View>
-
-          {node.locationName ? (
-            <View className="flex-row items-center">
-              <MapPin size={12} color={ArchiveColors.ochre} />
-              <Text className="ml-1 font-sans text-xs text-ochre">
-                {node.locationName}
-              </Text>
-            </View>
-          ) : null}
-        </Animated.View>
-
-        {/* Render Each Moment in this Memory */}
-        <View className="mb-6">
-          <Text className="mb-3 font-sans-semibold text-[11px] uppercase tracking-[1.5px] text-ink-muted">
-            MOMENTS IN THIS MEMORY ({node.moments.length})
-          </Text>
-          {node.moments.map((moment) => (
-            <RenderMomentBlock
-              key={moment._id}
-              moment={moment}
-              childName={child.firstName}
-              possessivePronoun={pronouns.possessiveCapitalized}
-            />
-          ))}
-        </View>
-
-        {/* Connected Memories Section */}
-        {connectedMoments.length > 0 ? (
-          <Animated.View
-            entering={FadeInDown.delay(230).duration(440).easing(LUXURY_EASING)}
-            className="mb-6 rounded-3xl border border-stone-line bg-surface p-5 shadow-sm"
-          >
-            <View className="mb-3.5 flex-row items-center">
-              <Link2 size={15} color={ArchiveColors.ochre} />
-              <Text className="ml-2 font-mono-medium text-xs uppercase tracking-[1.4px] text-ochre">
-                OTHER MEMORIES FROM SAME DAY ({connectedMoments.length})
-              </Text>
-            </View>
-
-            {connectedMoments.map((conn) => (
-              <Pressable
-                key={conn.edgeId}
-                onPress={() => {
-                  triggerHaptic("selection");
-                  router.push(`/memory/${conn.node._id}`);
-                }}
-                className="mb-2.5 last:mb-0 rounded-2xl bg-canvas p-3.5 border border-stone-line active:opacity-85"
-              >
-                <Text className="font-serif text-sm text-ink">
-                  {conn.node.title}
-                </Text>
-                <Text className="mt-1 font-mono text-[10px] text-ink-muted">
-                  Age {conn.node.ageAtCapture.formatted} · {conn.node.displayDate}
-                </Text>
-              </Pressable>
-            ))}
-          </Animated.View>
-        ) : null}
-      </ScrollView>
+      {/* 6. SHARE KEEPSAKE CARD MODAL */}
+      <ShareMomentModal
+        visible={isShareModalOpen}
+        onClose={() => setIsShareModalOpen(false)}
+        childName={child?.firstName || "Child"}
+        childAge={
+          currentMoment?.ageAtCapture?.formatted ||
+          node?.ageAtCapture?.formatted ||
+          currentMoment?.ageAtCapture?.narrative ||
+          node?.ageAtCapture?.narrative
+        }
+        dateString={
+          currentMoment?.occurredAt
+            ? new Date(currentMoment.occurredAt).toLocaleDateString("en-US", {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+              })
+            : node?.displayDate || ""
+        }
+        authorName={
+          currentMoment?.capturedBy?.name ||
+          node?.capturedBy?.name ||
+          "Family Archivist"
+        }
+        authorRole={
+          currentMoment?.capturedBy?.roleTitle ||
+          node?.capturedBy?.roleTitle ||
+          "Family Archivist"
+        }
+        chapterTitle={node?.title || ""}
+        description={node?.description}
+        locationName={node?.locationName}
+        moment={currentMoment || undefined}
+        coverImageUri={coverImageUri}
+        coverVideoUri={coverVideoUri}
+        coverAssetKey={coverAssetKey}
+      />
     </View>
   );
 }

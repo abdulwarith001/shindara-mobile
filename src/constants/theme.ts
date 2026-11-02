@@ -62,19 +62,11 @@ export const ArchiveAssets = {
     hero: require("../../assets/images/onboarding/onboarding-hero.jpg"),
     connected: require("../../assets/images/onboarding/onboarding-connected.jpg"),
   },
-  samplePhotos: {
-    mallAtrium:
-      "https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=900&q=80",
-    carSeat:
-      "https://images.unsplash.com/photo-1511895426328-dc8714191300?auto=format&fit=crop&w=900&q=80",
-    mallWalk:
-      "https://images.unsplash.com/photo-1536640712-4d4c36ff0e4e?auto=format&fit=crop&w=900&q=80",
-    firstIceCream:
-      "https://images.unsplash.com/photo-1503454537195-1dcabb73ffb9?auto=format&fit=crop&w=900&q=80",
-    sleepingDrive:
-      "https://images.unsplash.com/photo-1519689680058-324335c77eba?auto=format&fit=crop&w=900&q=80",
-    firstSteps:
-      "https://images.unsplash.com/photo-1515488042361-ee00e0ddd4e4?auto=format&fit=crop&w=900&q=80",
+  lottie: {
+    emptyTimeline: require("../../assets/lottie/empty-timeline.json"),
+    emptySearch: require("../../assets/lottie/empty-search.json"),
+    emptyChildren: require("../../assets/lottie/empty-children.json"),
+    emptyInvites: require("../../assets/lottie/empty-invites.json"),
   },
 } as const;
 

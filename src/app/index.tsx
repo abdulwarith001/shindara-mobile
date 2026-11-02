@@ -9,7 +9,7 @@ import {
 import { BlurView } from "expo-blur";
 import { GlassView } from "expo-glass-effect";
 import { Image } from "expo-image";
-import { useRouter } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import {
   BookOpen,
   Check,
@@ -24,6 +24,7 @@ import {
 } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -44,6 +45,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
+import { useDispatch, useSelector } from "react-redux";
 import {
   AppButton,
   AppInput,
@@ -53,8 +55,14 @@ import {
   triggerHaptic,
 } from "../components/ui";
 import { ArchiveAssets, ArchiveColors } from "../constants/theme";
-import { updateArchiveSessionFromOnboarding } from "../data/archiveData";
 import { ChildGender, getChildPronouns } from "../data/types";
+import {
+  useCreateSessionMutation,
+  useRegisterMutation,
+} from "../slices/authApiSlice";
+import { useCreateChildMutation } from "../slices/childApiSlice";
+import { setActiveChild } from "../slices/globalAuthSlice";
+import { RootState } from "../store/store";
 
 type OnboardingStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 type ArchivistRole = "dad" | "mom";
@@ -149,9 +157,19 @@ function AnimatedStepDot({
   );
 }
 
-export default function OnboardingScreen() {
+function OnboardingScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const dispatch = useDispatch();
+
+  const [register, { isLoading: isRegistering }] = useRegisterMutation();
+  const [createSession, { isLoading: isSigningIn }] = useCreateSessionMutation();
+  const [createChild, { isLoading: isCreatingChild }] = useCreateChildMutation();
+
+  const isSubmitting = isRegistering || isSigningIn || isCreatingChild;
+
+
+
   const [step, setStep] = useState<OnboardingStep>(1);
   const [childName, setChildName] = useState("Shindara");
   const [childGender, setChildGender] = useState<ChildGender>("girl");
@@ -168,6 +186,8 @@ export default function OnboardingScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [emailError, setEmailError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
 
   // Reusable Calendar Date Value (Defaults to July 19, 2024)
   const [birthDate, setBirthDate] = useState<CalendarDateValue>({
@@ -231,18 +251,109 @@ export default function OnboardingScreen() {
     }
   };
 
-  const completeOnboardingAndEnterArchive = useCallback(() => {
-    updateArchiveSessionFromOnboarding({
-      childName: childName.trim() || "Shindara",
-      gender: childGender,
-      birthYear: birthDate.year,
-      birthMonthIndex: birthDate.monthIndex,
-      birthDay: birthDate.day,
-      parentName: parentName.trim(),
-      role: selectedRole,
-    });
-    router.replace("/(tabs)");
-  }, [birthDate, childGender, childName, parentName, router, selectedRole]);
+  const completeOnboardingAndEnterArchive = useCallback(async () => {
+    const trimmedEmail = email.trim();
+    const trimmedPassword = password.trim();
+
+    let hasError = false;
+    if (!trimmedEmail) {
+      setEmailError("Email address is required");
+      hasError = true;
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setEmailError("Please enter a valid email address");
+      hasError = true;
+    } else {
+      setEmailError("");
+    }
+
+    if (!trimmedPassword) {
+      setPasswordError("Password is required");
+      hasError = true;
+    } else if (authMode === "signup" && trimmedPassword.length < 6) {
+      setPasswordError("Password must be at least 6 characters");
+      hasError = true;
+    } else {
+      setPasswordError("");
+    }
+
+    if (hasError) {
+      triggerHaptic("warning");
+      return;
+    }
+
+    try {
+      if (authMode === "signup") {
+        // 1. Register User on Backend
+        await register({
+          name: displayParentName,
+          email: trimmedEmail,
+          password: trimmedPassword,
+          roleLabel,
+        }).unwrap();
+
+        // 2. Create Initial Child Archive on Backend
+        const newChild = await createChild({
+          firstName: childName.trim() || "Child",
+          gender: childGender,
+          birthDate: {
+            year: birthDate.year,
+            monthIndex: birthDate.monthIndex,
+            day: birthDate.day,
+            isoDate: new Date(
+              Date.UTC(birthDate.year, birthDate.monthIndex, birthDate.day)
+            ).toISOString(),
+          },
+        }).unwrap();
+
+        dispatch(setActiveChild(newChild));
+        triggerHaptic("success");
+        router.replace("/welcome-success");
+      } else {
+        // Sign In Flow
+        await createSession({
+          email: trimmedEmail,
+          password: trimmedPassword,
+        }).unwrap();
+
+        triggerHaptic("success");
+        router.replace("/(tabs)/home");
+      }
+    } catch (err: any) {
+      triggerHaptic("warning");
+      const message =
+        err?.data?.message ||
+        err?.error ||
+        err?.message ||
+        "Authentication failed. Please check your credentials.";
+
+      const lower = message.toLowerCase();
+      if (
+        lower.includes("password") ||
+        lower.includes("credential") ||
+        lower.includes("invalid email or password")
+      ) {
+        setPasswordError(message);
+      } else if (lower.includes("email") || lower.includes("exists")) {
+        setEmailError(message);
+      } else {
+        setPasswordError(message);
+      }
+    }
+  }, [
+    authMode,
+    birthDate,
+    childGender,
+    childName,
+    createChild,
+    createSession,
+    dispatch,
+    displayParentName,
+    email,
+    password,
+    register,
+    roleLabel,
+    router,
+  ]);
 
   // UI-thread entering & exiting cross-fade animations for each step layer
   const stepEntering = useMemo(
@@ -1114,22 +1225,30 @@ export default function OnboardingScreen() {
                     <AppInput
                       label="EMAIL ADDRESS"
                       value={email}
-                      onChangeText={setEmail}
+                      onChangeText={(val) => {
+                        setEmail(val);
+                        if (emailError) setEmailError("");
+                      }}
                       placeholder="you@example.com"
                       keyboardType="email-address"
                       autoCapitalize="none"
                       autoCorrect={false}
+                      errorText={emailError}
                       containerClassName="mb-3.5"
                     />
 
                     <AppInput
                       label="PASSWORD"
                       value={password}
-                      onChangeText={setPassword}
-                      placeholder="At least 8 characters"
+                      onChangeText={(val) => {
+                        setPassword(val);
+                        if (passwordError) setPasswordError("");
+                      }}
+                      placeholder="At least 6 characters"
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
                       autoCorrect={false}
+                      errorText={passwordError}
                       containerClassName="mb-4"
                       rightElement={
                         <Pressable
@@ -1157,6 +1276,7 @@ export default function OnboardingScreen() {
                       }
                       shiny
                       haptic="success"
+                      loading={isSubmitting}
                       onPress={completeOnboardingAndEnterArchive}
                     />
                   </Animated.View>
@@ -1208,6 +1328,8 @@ export default function OnboardingScreen() {
                   <Pressable
                     onPress={() => {
                       triggerHaptic("selection");
+                      setEmailError("");
+                      setPasswordError("");
                       setAuthMode((prev) =>
                         prev === "signup" ? "signin" : "signup"
                       );
@@ -1231,4 +1353,16 @@ export default function OnboardingScreen() {
       </KeyboardAvoidingView>
     </View>
   );
+}
+
+export default function Index() {
+  const isAuthenticated = useSelector(
+    (state: RootState) => state.globalAuth.isAuthenticated
+  );
+
+  if (isAuthenticated) {
+    return <Redirect href="/(tabs)/home" />;
+  }
+
+  return <OnboardingScreen />;
 }

@@ -5,13 +5,15 @@ import {
   useAudioPlayer,
   useAudioPlayerStatus,
   useAudioRecorder,
+  useAudioRecorderState,
 } from "expo-audio";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
 import {
   ArrowLeft,
+  Calendar,
   Camera,
   Check,
   ChevronRight,
@@ -25,11 +27,13 @@ import {
   Quote,
   RotateCcw,
   Search,
+  Shield,
   Square,
   X,
 } from "lucide-react-native";
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Modal,
@@ -46,24 +50,84 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   AppButton,
   AppInput,
+  ChapterItemSkeleton,
   triggerHaptic,
 } from "../../components/ui";
 import { ArchiveColors } from "../../constants/theme";
+import { useSelector } from "react-redux";
+import { RootState } from "../../store/store";
+import { getChildPronouns, MomentKind, MemoryNode } from "../../data/types";
 import {
-  addMomentToMemory,
-  createNewMemory,
-  useArchiveSession,
-} from "../../data/archiveData";
-import { getChildPronouns, MomentKind } from "../../data/types";
+  DEFAULT_MEDIA_LIMITS,
+  validatePhotoLimit,
+  validateVideoLimit,
+  uploadAudioToR2,
+  uploadPhotoToR2,
+  uploadVideoToR2,
+} from "../../services/MediaUploader";
+import {
+  useGetR2PresignedUrlMutation,
+  useConfirmR2UploadMutation,
+  useGetMediaConfigQuery,
+  useDeleteMediaMutation,
+  ConfirmR2UploadResponse,
+} from "../../slices/mediaApiSlice";
+import {
+  useGetMemoriesQuery,
+  useCreateMemoryMutation,
+  useCreateMomentMutation,
+} from "../../slices/memoryApiSlice";
+import {
+  DateCalendarPicker,
+  CalendarDateValue,
+} from "../../components/ui/DateCalendarPicker";
+
+function UploadStatusPill({
+  isUploading,
+  uploaded,
+  error,
+  onRetry,
+}: {
+  isUploading: boolean;
+  uploaded: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+}) {
+  if (isUploading) {
+    return <ActivityIndicator size="small" color={ArchiveColors.ochre} />;
+  }
+
+  if (error) {
+    return (
+      <Pressable onPress={onRetry} className="p-1 active:opacity-70">
+        <RotateCcw size={13} color={ArchiveColors.terracotta} />
+      </Pressable>
+    );
+  }
+
+  if (uploaded) {
+    return <Check size={14} color={ArchiveColors.sage} />;
+  }
+
+  return null;
+}
 
 function HeirloomVideoPreview({
   uri,
   onClear,
   onChange,
+  isUploading = false,
+  isUploaded = false,
+  uploadError = null,
+  onRetryUpload,
 }: {
   uri: string;
   onClear: () => void;
   onChange: () => void;
+  isUploading?: boolean;
+  isUploaded?: boolean;
+  uploadError?: string | null;
+  onRetryUpload?: () => void;
 }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -95,12 +159,48 @@ function HeirloomVideoPreview({
             Choose Another Video
           </Text>
         </Pressable>
-        <Text className="font-mono text-xs text-ink-muted">
-          Auto-looping preview
-        </Text>
+
+        <UploadStatusPill
+          isUploading={isUploading}
+          uploaded={isUploaded}
+          error={uploadError}
+          onRetry={onRetryUpload}
+        />
       </View>
     </View>
   );
+}
+
+function normalizeDb(metering?: number): number {
+  if (metering === undefined || metering === null || isNaN(metering)) return 0.14;
+  // Decibel range: -50 dB (quiet / whisper) to 0 dB (peak volume)
+  const minDb = -50;
+  const clamped = Math.max(minDb, Math.min(0, metering));
+  const normalized = (clamped - minDb) / -minDb; // 0 to 1
+  return Math.max(0.12, Math.min(1.0, Math.round(normalized * 100) / 100));
+}
+
+function downsampleWaveform(samples: number[], targetCount = 16): number[] {
+  if (!samples || samples.length === 0) {
+    return [0.35, 0.65, 0.85, 0.55, 0.75, 0.45, 0.8, 0.6, 0.9, 0.5, 0.7, 0.4, 0.65, 0.45, 0.75, 0.5];
+  }
+  if (samples.length <= targetCount) {
+    const result = [...samples];
+    while (result.length < targetCount) {
+      result.push(samples[result.length % samples.length]);
+    }
+    return result;
+  }
+  const blockSize = samples.length / targetCount;
+  const peaks: number[] = [];
+  for (let i = 0; i < targetCount; i++) {
+    const start = Math.floor(i * blockSize);
+    const end = Math.floor((i + 1) * blockSize);
+    const slice = samples.slice(start, end);
+    const maxVal = Math.max(...slice);
+    peaks.push(Math.max(0.12, Math.min(1.0, Math.round(maxVal * 100) / 100)));
+  }
+  return peaks;
 }
 
 function RealAudioVoiceCard({
@@ -110,24 +210,47 @@ function RealAudioVoiceCard({
   onClear,
   recordedUri,
   recordedDuration,
+  waveformPeaks,
+  audioMaxDurationSeconds = DEFAULT_MEDIA_LIMITS.audioMaxDurationSeconds,
+  isUploading = false,
+  isUploaded = false,
+  uploadError = null,
+  onRetryUpload,
 }: {
   childName: string;
   possessivePronoun: string;
-  onAudioRecorded: (uri: string, duration: number) => void;
+  onAudioRecorded: (uri: string, duration: number, waveformPeaks?: number[]) => void;
   onClear: () => void;
   recordedUri: string | null;
   recordedDuration?: number;
+  waveformPeaks?: number[];
+  audioMaxDurationSeconds?: number;
+  isUploading?: boolean;
+  isUploaded?: boolean;
+  uploadError?: string | null;
+  onRetryUpload?: () => void;
 }) {
   const recorder = useAudioRecorder({
     ...RecordingPresets.HIGH_QUALITY,
     numberOfChannels: 1,
+    isMeteringEnabled: true,
   });
+  const recorderState = useAudioRecorderState(recorder, 80);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [liveMeteringSamples, setLiveMeteringSamples] = useState<number[]>([]);
 
   // Playback of recorded audio with frequent status updates
   const player = useAudioPlayer(recordedUri ?? "", { updateInterval: 80 });
   const playerStatus = useAudioPlayerStatus(player);
+
+  // Collect real-time metering samples during active recording
+  useEffect(() => {
+    if (isRecording && recorderState.isRecording) {
+      const sample = normalizeDb(recorderState.metering);
+      setLiveMeteringSamples((prev) => [...prev, sample]);
+    }
+  }, [isRecording, recorderState.isRecording, recorderState.metering]);
 
   useEffect(() => {
     // When audio finishes, rewind back to 0 so the play button and scrubber reset
@@ -137,21 +260,12 @@ function RealAudioVoiceCard({
         player.seekTo(0);
       }
     }
-  }, [playerStatus.playing, playerStatus.currentTime, playerStatus.duration, recordedDuration]);
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
-    if (isRecording) {
-      timer = setInterval(() => {
-        setRecordingSeconds((prev) => prev + 1);
-      }, 1000);
-    } else {
-      setRecordingSeconds(0);
-    }
-    return () => {
-      if (timer) clearInterval(timer);
-    };
-  }, [isRecording]);
+  }, [
+    playerStatus.playing,
+    playerStatus.currentTime,
+    playerStatus.duration,
+    recordedDuration,
+  ]);
 
   const handleStartRecording = async () => {
     try {
@@ -159,7 +273,7 @@ function RealAudioVoiceCard({
       if (!permission.granted) {
         Alert.alert(
           "Microphone Permission Needed",
-          `Please grant microphone access in Settings to capture ${childName}’s voice.`
+          `Please grant microphone access in Settings to capture ${childName}’s voice.`,
         );
         return;
       }
@@ -170,9 +284,11 @@ function RealAudioVoiceCard({
       });
 
       triggerHaptic("medium");
+      setLiveMeteringSamples([]);
       await recorder.prepareToRecordAsync({
         ...RecordingPresets.HIGH_QUALITY,
         numberOfChannels: 1,
+        isMeteringEnabled: true,
       });
       recorder.record();
       setIsRecording(true);
@@ -180,7 +296,7 @@ function RealAudioVoiceCard({
       console.error("Audio recording error:", err);
       Alert.alert(
         "Recording Error",
-        err?.message || "Could not start recording. Please try again."
+        err?.message || "Could not start recording. Please try again.",
       );
     }
   };
@@ -196,13 +312,58 @@ function RealAudioVoiceCard({
       setIsRecording(false);
       const uri = recorder.uri;
       if (uri) {
-        onAudioRecorded(uri, Math.max(1, recordingSeconds));
+        const finalPeaks = downsampleWaveform(liveMeteringSamples, 16);
+        onAudioRecorded(uri, Math.max(1, recordingSeconds), finalPeaks);
       }
     } catch (err: any) {
       console.error("Audio stop error:", err);
       setIsRecording(false);
     }
   };
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    if (isRecording) {
+      timer = setInterval(() => {
+        setRecordingSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= audioMaxDurationSeconds) {
+            handleStopRecording();
+            const maxMins = Math.round(audioMaxDurationSeconds / 60);
+            Alert.alert(
+              "Recording Limit Reached",
+              `Heirloom voice memories are limited to ${maxMins} minutes to preserve key moments.`,
+            );
+            return audioMaxDurationSeconds;
+          }
+          return next;
+        });
+      }, 1000);
+    } else {
+      setRecordingSeconds(0);
+    }
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [isRecording]);
+
+  // Rolling live visualizer bars for real-time recording feedback
+  const rollingLiveBars = useMemo(() => {
+    const desired = 24;
+    if (liveMeteringSamples.length === 0) {
+      return Array(desired).fill(0.14);
+    }
+    const lastSamples = liveMeteringSamples.slice(-desired);
+    if (lastSamples.length < desired) {
+      const padding = Array(desired - lastSamples.length).fill(0.14);
+      return [...padding, ...lastSamples];
+    }
+    return lastSamples;
+  }, [liveMeteringSamples]);
+
+  const currentMagnitude = liveMeteringSamples.length > 0
+    ? liveMeteringSamples[liveMeteringSamples.length - 1]
+    : 0.14;
 
   if (recordedUri) {
     const isPlaying = playerStatus.playing;
@@ -212,18 +373,17 @@ function RealAudioVoiceCard({
     const currentTimeSec = playerStatus.currentTime;
     const currentProgress =
       duration > 0 ? Math.min(1, Math.max(0, currentTimeSec / duration)) : 0;
-    const waveformBars = [
-      0.35, 0.65, 0.9, 0.55, 0.8, 0.45, 0.85, 0.7, 0.5, 0.95, 0.6, 0.35, 0.75,
-      0.5,
-    ];
-    const activeBarIndex = Math.floor(currentProgress * waveformBars.length);
+    const finalBars =
+      waveformPeaks && waveformPeaks.length > 0
+        ? waveformPeaks
+        : [0.35, 0.65, 0.9, 0.55, 0.8, 0.45, 0.85, 0.7, 0.5, 0.95, 0.6, 0.35, 0.75, 0.5];
+    const activeBarIndex = Math.floor(currentProgress * finalBars.length);
 
     const handleTogglePlay = async () => {
       triggerHaptic("selection");
       if (isPlaying) {
         player.pause();
       } else {
-        // If we are at the end, seek back to 0 so it replays infinitely
         if (
           currentTimeSec >= duration - 0.2 ||
           (playerStatus.duration &&
@@ -232,6 +392,14 @@ function RealAudioVoiceCard({
           await player.seekTo(0);
         }
         player.play();
+      }
+    };
+
+    const handleScrubBar = async (index: number) => {
+      triggerHaptic("selection");
+      if (duration > 0) {
+        const targetSec = (index / (finalBars.length - 1)) * duration;
+        await player.seekTo(targetSec);
       }
     };
 
@@ -260,7 +428,7 @@ function RealAudioVoiceCard({
           </Pressable>
         </View>
 
-        {/* Playback Control Bar */}
+        {/* Playback Control Bar with Interactive Scrubbing */}
         <View className="flex-row items-center rounded-2xl bg-canvas p-3 border border-stone-line">
           <Pressable
             onPress={handleTogglePlay}
@@ -282,23 +450,31 @@ function RealAudioVoiceCard({
             )}
           </Pressable>
 
-          {/* Dynamic Waveform Progress */}
-          <View className="flex-1 flex-row items-center justify-between h-7 px-2">
-            {waveformBars.map((p, idx) => {
+          {/* Interactive Waveform Scrubbing */}
+          <View className="flex-1 flex-row items-center justify-between h-8 px-1">
+            {finalBars.map((p, idx) => {
               const isPlayed =
-                isPlaying || currentProgress > 0 ? idx <= activeBarIndex : false;
+                isPlaying || currentProgress > 0
+                  ? idx <= activeBarIndex
+                  : false;
               return (
-                <View
+                <Pressable
                   key={idx}
-                  style={{
-                    height: Math.max(5, Math.round(p * 22)),
-                    width: 3,
-                    borderRadius: 999,
-                    backgroundColor: isPlayed
-                      ? ArchiveColors.ochre
-                      : ArchiveColors.stoneDashed,
-                  }}
-                />
+                  hitSlop={6}
+                  onPress={() => handleScrubBar(idx)}
+                  className="py-1 items-center justify-center"
+                >
+                  <View
+                    style={{
+                      height: Math.max(6, Math.round(p * 24)),
+                      width: 3.2,
+                      borderRadius: 999,
+                      backgroundColor: isPlayed
+                        ? ArchiveColors.ochre
+                        : ArchiveColors.stoneDashed,
+                    }}
+                  />
+                </Pressable>
               );
             })}
           </View>
@@ -307,38 +483,66 @@ function RealAudioVoiceCard({
             0:
             {String(Math.min(duration, Math.floor(currentTimeSec))).padStart(
               2,
-              "0"
+              "0",
             )}
           </Text>
         </View>
 
-        <Pressable
-          onPress={onClear}
-          className="mt-3 flex-row items-center justify-center py-1"
-        >
-          <RotateCcw size={13} color={ArchiveColors.ochre} />
-          <Text className="ml-1.5 font-sans-bold text-xs text-ochre">
-            Re-record Voice Clip
-          </Text>
-        </Pressable>
+        <View className="mt-3 flex-row items-center justify-between">
+          <Pressable
+            onPress={onClear}
+            className="flex-row items-center py-1"
+          >
+            <RotateCcw size={13} color={ArchiveColors.ochre} />
+            <Text className="ml-1.5 font-sans-bold text-xs text-ochre">
+              Re-record Voice Clip
+            </Text>
+          </Pressable>
+
+          <UploadStatusPill
+            isUploading={isUploading}
+            uploaded={isUploaded}
+            error={uploadError}
+            onRetry={onRetryUpload}
+          />
+        </View>
       </View>
     );
   }
 
   return (
     <View className="mb-4 items-center rounded-3xl border border-stone-line bg-surface p-6">
-      <Pressable
-        onPress={isRecording ? handleStopRecording : handleStartRecording}
-        className={`h-20 w-20 items-center justify-center rounded-full active:scale-95 ${
-          isRecording ? "bg-terracotta" : "bg-espresso"
-        }`}
-      >
-        {isRecording ? (
-          <Square size={24} color={ArchiveColors.cream} fill={ArchiveColors.cream} />
-        ) : (
-          <Mic size={32} color={ArchiveColors.cream} />
+      {/* Live Pulsing Aura & Record Button */}
+      <View className="relative items-center justify-center">
+        {isRecording && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              width: 84 + Math.round(currentMagnitude * 32),
+              height: 84 + Math.round(currentMagnitude * 32),
+              borderRadius: 999,
+              backgroundColor: "rgba(197, 147, 75, 0.22)",
+            }}
+          />
         )}
-      </Pressable>
+        <Pressable
+          onPress={isRecording ? handleStopRecording : handleStartRecording}
+          className={`h-20 w-20 items-center justify-center rounded-full active:scale-95 ${
+            isRecording ? "bg-terracotta" : "bg-espresso"
+          }`}
+        >
+          {isRecording ? (
+            <Square
+              size={24}
+              color={ArchiveColors.cream}
+              fill={ArchiveColors.cream}
+            />
+          ) : (
+            <Mic size={32} color={ArchiveColors.cream} />
+          )}
+        </Pressable>
+      </View>
 
       <Text className="mt-3.5 font-serif text-lg text-ink">
         {isRecording
@@ -346,10 +550,32 @@ function RealAudioVoiceCard({
           : `Record ${childName}’s Voice`}
       </Text>
 
-      <Text className="mt-1 font-mono text-xs text-ink-muted">
+      {/* Live Animated Rolling Waveform while Recording */}
+      {isRecording ? (
+        <View className="mt-3 w-full px-2">
+          <View className="h-10 w-full flex-row items-center justify-between rounded-2xl bg-canvas px-3 border border-stone-line">
+            {rollingLiveBars.map((val, idx) => (
+              <View
+                key={idx}
+                style={{
+                  height: Math.max(5, Math.round(val * 28)),
+                  width: 3.2,
+                  borderRadius: 999,
+                  backgroundColor:
+                    idx >= rollingLiveBars.length - 4
+                      ? ArchiveColors.terracotta
+                      : ArchiveColors.ochre,
+                }}
+              />
+            ))}
+          </View>
+        </View>
+      ) : null}
+
+      <Text className="mt-2 font-mono text-xs text-ink-muted">
         {isRecording
-          ? `0:${String(recordingSeconds).padStart(2, "0")} · Tap square to stop`
-          : `Captures ${possessivePronoun.toLowerCase()} voice for 20+ years`}
+          ? `${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, "0")} / ${Math.floor(audioMaxDurationSeconds / 60)}:00 · Tap square to stop`
+          : "Tap to record uncompressed voice heirloom"}
       </Text>
     </View>
   );
@@ -358,7 +584,20 @@ function RealAudioVoiceCard({
 export default function CaptureScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { child, nodes } = useArchiveSession();
+  const params = useLocalSearchParams<{ memoryId?: string }>();
+  const child = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const isViewer =
+    child?.userAccessRole === "viewer" || child?.isReadOnly === true;
+  const { data: memoriesData, isLoading: isLoadingNodes } = useGetMemoriesQuery(
+    { childId: child?._id || "", limit: 50 },
+    { skip: !child?._id },
+  );
+  const nodes = memoriesData?.items || [];
+
+  const [createMemory, { isLoading: isCreatingMemory }] =
+    useCreateMemoryMutation();
+  const [createMoment, { isLoading: isCreatingMoment }] =
+    useCreateMomentMutation();
 
   // Bottom Sheet & Memory Selection
   const [isBottomSheetOpen, setIsBottomSheetOpen] = useState(false);
@@ -367,10 +606,24 @@ export default function CaptureScreen() {
   const [newMemoryTitle, setNewMemoryTitle] = useState("");
   const [newMemoryLocation, setNewMemoryLocation] = useState("");
 
+  const today = useMemo(() => new Date(), []);
+  const [newMemoryDate, setNewMemoryDate] = useState<CalendarDateValue>({
+    year: today.getFullYear(),
+    monthIndex: today.getMonth(),
+    day: today.getDate(),
+  });
+  const [showDatePicker, setShowDatePicker] = useState(false);
+
   // Active Memory & Moment State
-  const [selectedMemoryId, setSelectedMemoryId] = useState<string>(
-    nodes[0]?._id || ""
-  );
+  const [selectedMemoryId, setSelectedMemoryId] = useState<string>("");
+
+  useEffect(() => {
+    if (params.memoryId) {
+      setSelectedMemoryId(params.memoryId);
+    } else if (nodes.length > 0 && !selectedMemoryId) {
+      setSelectedMemoryId(nodes[0]._id);
+    }
+  }, [params.memoryId, nodes, selectedMemoryId]);
   const [momentKind, setMomentKind] = useState<MomentKind>("quote");
   const [verbatimQuote, setVerbatimQuote] = useState("");
   const [quoteContext, setQuoteContext] = useState("");
@@ -378,42 +631,213 @@ export default function CaptureScreen() {
 
   // Real Audio Recording state
   const [pickedAudioUri, setPickedAudioUri] = useState<string | null>(null);
-  const [pickedAudioDuration, setPickedAudioDuration] = useState<number | undefined>(undefined);
+  const [pickedAudioDuration, setPickedAudioDuration] = useState<
+    number | undefined
+  >(undefined);
+  const [pickedAudioPeaks, setPickedAudioPeaks] = useState<
+    number[] | undefined
+  >(undefined);
   const [pickedAudioContext, setPickedAudioContext] = useState("");
 
   // Real Media Picker state
   const [pickedImageUri, setPickedImageUri] = useState<string | null>(null);
-  const [pickedImageWidth, setPickedImageWidth] = useState<number | undefined>(undefined);
-  const [pickedImageHeight, setPickedImageHeight] = useState<number | undefined>(undefined);
+  const [pickedImageWidth, setPickedImageWidth] = useState<number | undefined>(
+    undefined,
+  );
+  const [pickedImageHeight, setPickedImageHeight] = useState<
+    number | undefined
+  >(undefined);
+  const [pickedImageSize, setPickedImageSize] = useState<number | undefined>(
+    undefined,
+  );
   const [pickedImageCaption, setPickedImageCaption] = useState("");
   const [pickedVideoUri, setPickedVideoUri] = useState<string | null>(null);
-  const [pickedVideoDuration, setPickedVideoDuration] = useState<number | undefined>(undefined);
+  const [pickedVideoDuration, setPickedVideoDuration] = useState<
+    number | undefined
+  >(undefined);
+  const [pickedVideoSize, setPickedVideoSize] = useState<number | undefined>(
+    undefined,
+  );
   const [pickedVideoCaption, setPickedVideoCaption] = useState("");
 
+  // Media Uploading & Progress
+  const [getR2PresignedUrl] = useGetR2PresignedUrlMutation();
+  const [confirmR2Upload] = useConfirmR2UploadMutation();
+  const [deleteMedia] = useDeleteMediaMutation();
+  const { data: mediaConfig } = useGetMediaConfigQuery();
+  const limits = mediaConfig?.limits || DEFAULT_MEDIA_LIMITS;
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState("");
+
+  // Persistent Upload References for Zero Orphan Files
+  const [uploadedAudio, setUploadedAudio] =
+    useState<ConfirmR2UploadResponse | null>(null);
+  const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [audioUploadError, setAudioUploadError] = useState<string | null>(null);
+
+  const [uploadedImage, setUploadedImage] =
+    useState<ConfirmR2UploadResponse | null>(null);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+
+  const [uploadedVideo, setUploadedVideo] =
+    useState<ConfirmR2UploadResponse | null>(null);
+  const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [videoUploadError, setVideoUploadError] = useState<string | null>(null);
+
+  const uploadAudioImmediately = async (uri: string, duration: number) => {
+    if (uploadedAudio?.fileKey) {
+      deleteMedia({ fileKey: uploadedAudio.fileKey }).catch(() => {});
+    }
+    setUploadedAudio(null);
+    setIsUploadingAudio(true);
+    setAudioUploadError(null);
+    try {
+      const res = await uploadAudioToR2({
+        fileUri: uri,
+        durationSeconds: duration || 1,
+        childId: child?._id,
+        limits,
+        getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+        confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+      });
+      setUploadedAudio(res);
+    } catch (err: any) {
+      setAudioUploadError(
+        err?.data?.message || err?.message || "Failed to preserve voice recording",
+      );
+    } finally {
+      setIsUploadingAudio(false);
+    }
+  };
+
+  const uploadImageImmediately = async (uri: string, sizeBytes?: number) => {
+    if (uploadedImage?.fileKey) {
+      deleteMedia({ fileKey: uploadedImage.fileKey }).catch(() => {});
+    }
+    setUploadedImage(null);
+    setIsUploadingImage(true);
+    setImageUploadError(null);
+    try {
+      const res = await uploadPhotoToR2({
+        fileUri: uri,
+        sizeBytes,
+        childId: child?._id,
+        limits,
+        getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+        confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+      });
+      setUploadedImage(res);
+    } catch (err: any) {
+      setImageUploadError(
+        err?.data?.message || err?.message || "Failed to preserve photo",
+      );
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
+
+  const uploadVideoImmediately = async (
+    uri: string,
+    duration: number,
+    sizeBytes?: number,
+  ) => {
+    if (uploadedVideo?.fileKey) {
+      deleteMedia({ fileKey: uploadedVideo.fileKey }).catch(() => {});
+    }
+    setUploadedVideo(null);
+    setIsUploadingVideo(true);
+    setVideoUploadError(null);
+    try {
+      const res = await uploadVideoToR2({
+        fileUri: uri,
+        durationSeconds: duration || 1,
+        sizeBytes,
+        childId: child?._id,
+        limits,
+        getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+        confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+      });
+      setUploadedVideo(res);
+    } catch (err: any) {
+      setVideoUploadError(
+        err?.data?.message || err?.message || "Failed to preserve video",
+      );
+    } finally {
+      setIsUploadingVideo(false);
+    }
+  };
+
+  const handleClearAudio = () => {
+    triggerHaptic("light");
+    if (uploadedAudio?.fileKey) {
+      const keyToDelete = uploadedAudio.fileKey;
+      deleteMedia({ fileKey: keyToDelete }).catch(() => {});
+    }
+    setPickedAudioUri(null);
+    setPickedAudioDuration(undefined);
+    setPickedAudioPeaks(undefined);
+    setUploadedAudio(null);
+    setIsUploadingAudio(false);
+    setAudioUploadError(null);
+  };
+
+  const handleClearImage = () => {
+    triggerHaptic("light");
+    if (uploadedImage?.fileKey) {
+      const keyToDelete = uploadedImage.fileKey;
+      deleteMedia({ fileKey: keyToDelete }).catch(() => {});
+    }
+    setPickedImageUri(null);
+    setPickedImageWidth(undefined);
+    setPickedImageHeight(undefined);
+    setPickedImageSize(undefined);
+    setUploadedImage(null);
+    setIsUploadingImage(false);
+    setImageUploadError(null);
+  };
+
+  const handleClearVideo = () => {
+    triggerHaptic("light");
+    if (uploadedVideo?.fileKey) {
+      const keyToDelete = uploadedVideo.fileKey;
+      deleteMedia({ fileKey: keyToDelete }).catch(() => {});
+    }
+    setPickedVideoUri(null);
+    setPickedVideoDuration(undefined);
+    setPickedVideoSize(undefined);
+    setUploadedVideo(null);
+    setIsUploadingVideo(false);
+    setVideoUploadError(null);
+  };
+
   const pronouns = useMemo(
-    () => getChildPronouns(child.gender),
-    [child.gender]
+    () => getChildPronouns(child?.gender || "girl"),
+    [child?.gender],
   );
 
+  const childName = child?.firstName || "Child";
+
   const selectedMemory = useMemo(
-    () => nodes.find((n) => n._id === selectedMemoryId) ?? nodes[0],
-    [nodes, selectedMemoryId]
+    () => nodes.find((n: MemoryNode) => n._id === selectedMemoryId) ?? nodes[0],
+    [nodes, selectedMemoryId],
   );
 
   const filteredNodes = useMemo(() => {
     if (!searchQuery.trim()) return nodes;
-    return nodes.filter((n) =>
-      n.title.toLowerCase().includes(searchQuery.toLowerCase().trim())
+    return nodes.filter((n: MemoryNode) =>
+      n.title.toLowerCase().includes(searchQuery.toLowerCase().trim()),
     );
   }, [nodes, searchQuery]);
 
   const handlePickImageFromLibrary = async () => {
     try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      const permission =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted) {
         Alert.alert(
           "Photos Permission Needed",
-          "Please grant photo library access in Settings to save moments to Shindara's archive."
+          "Please grant photo library access in Settings to save moments to Shindara's archive.",
         );
         return;
       }
@@ -426,10 +850,20 @@ export default function CaptureScreen() {
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
         const asset = result.assets[0];
+        if (asset.fileSize) {
+          try {
+            validatePhotoLimit(asset.fileSize, limits);
+          } catch (err: any) {
+            Alert.alert("Photo Exceeds Limit", err.message);
+            return;
+          }
+        }
         setPickedImageUri(asset.uri);
         setPickedImageWidth(asset.width);
         setPickedImageHeight(asset.height);
+        setPickedImageSize(asset.fileSize);
         triggerHaptic("selection");
+        uploadImageImmediately(asset.uri, asset.fileSize);
       }
     } catch {
       Alert.alert("Unable to open photos", "Please try again.");
@@ -442,7 +876,7 @@ export default function CaptureScreen() {
       if (!permission.granted) {
         Alert.alert(
           "Camera Permission Needed",
-          "Please grant camera access in Settings to capture moments for Shindara."
+          "Please grant camera access in Settings to capture moments for Shindara.",
         );
         return;
       }
@@ -454,10 +888,20 @@ export default function CaptureScreen() {
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
         const asset = result.assets[0];
+        if (asset.fileSize) {
+          try {
+            validatePhotoLimit(asset.fileSize, limits);
+          } catch (err: any) {
+            Alert.alert("Photo Exceeds Limit", err.message);
+            return;
+          }
+        }
         setPickedImageUri(asset.uri);
         setPickedImageWidth(asset.width);
         setPickedImageHeight(asset.height);
+        setPickedImageSize(asset.fileSize);
         triggerHaptic("selection");
+        uploadImageImmediately(asset.uri, asset.fileSize);
       }
     } catch {
       Alert.alert("Unable to open camera", "Please try again.");
@@ -466,11 +910,12 @@ export default function CaptureScreen() {
 
   const handlePickVideoFromLibrary = async () => {
     try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      const permission =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted) {
         Alert.alert(
           "Photos Permission Needed",
-          "Please grant photo library access in Settings to save videos to Shindara's archive."
+          "Please grant photo library access in Settings to save videos to Shindara's archive.",
         );
         return;
       }
@@ -479,113 +924,335 @@ export default function CaptureScreen() {
         mediaTypes: ["videos"],
         allowsEditing: true,
         quality: 1,
+        videoMaxDuration: limits.videoMaxDurationSeconds,
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
         const asset = result.assets[0];
+        const durationSec = asset.duration
+          ? Math.round(asset.duration / 1000)
+          : 0;
+        const fileSize = asset.fileSize;
+
+        try {
+          validateVideoLimit(durationSec, fileSize, limits);
+        } catch (err: any) {
+          Alert.alert("Video Exceeds Limit", err.message);
+          return;
+        }
+
         setPickedVideoUri(asset.uri);
-        setPickedVideoDuration(
-          asset.duration ? Math.round(asset.duration / 1000) : undefined
-        );
+        setPickedVideoDuration(durationSec || undefined);
+        setPickedVideoSize(fileSize);
         triggerHaptic("selection");
+        uploadVideoImmediately(asset.uri, durationSec, fileSize);
       }
     } catch {
       Alert.alert("Unable to open videos", "Please try again.");
     }
   };
 
-  const handleCreateMemoryFromSheet = () => {
-    if (!newMemoryTitle.trim()) return;
+  const handleCreateMemoryFromSheet = async () => {
+    if (!newMemoryTitle.trim() || !child?._id) return;
     triggerHaptic("medium");
-    const created = createNewMemory(newMemoryTitle, newMemoryLocation);
-    setSelectedMemoryId(created._id);
-    setNewMemoryTitle("");
-    setNewMemoryLocation("");
-    setIsCreatingNewInSheet(false);
-    setIsBottomSheetOpen(false);
+    try {
+      const occurredAt = new Date(
+        Date.UTC(
+          newMemoryDate.year,
+          newMemoryDate.monthIndex,
+          newMemoryDate.day,
+          12,
+          0,
+          0,
+        ),
+      ).toISOString();
+
+      const created = await createMemory({
+        childId: child._id,
+        title: newMemoryTitle.trim(),
+        locationName: newMemoryLocation.trim() || undefined,
+        occurredAt,
+      }).unwrap();
+
+      setSelectedMemoryId(created._id);
+      setNewMemoryTitle("");
+      setNewMemoryLocation("");
+      setShowDatePicker(false);
+      setIsCreatingNewInSheet(false);
+      setIsBottomSheetOpen(false);
+    } catch (err: any) {
+      Alert.alert(
+        "Could Not Create Chapter",
+        err?.data?.message ||
+          err?.message ||
+          "Please check your network and try again.",
+      );
+    }
   };
 
+  const isMediaUploadingActive = useMemo(() => {
+    if (momentKind === "audio") return isUploadingAudio;
+    if (momentKind === "image") return isUploadingImage;
+    if (momentKind === "video") return isUploadingVideo;
+    return false;
+  }, [momentKind, isUploadingAudio, isUploadingImage, isUploadingVideo]);
+
   const isSaveDisabled = useMemo(() => {
-    if (!selectedMemoryId) return true;
+    if (isMediaUploadingActive) return true;
     if (momentKind === "quote") return !verbatimQuote.trim();
-    if (momentKind === "audio") return !pickedAudioUri;
-    if (momentKind === "image") return !pickedImageUri;
-    if (momentKind === "video") return !pickedVideoUri;
+    if (momentKind === "audio") return !pickedAudioUri || !!audioUploadError;
+    if (momentKind === "image") return !pickedImageUri || !!imageUploadError;
+    if (momentKind === "video") return !pickedVideoUri || !!videoUploadError;
     if (momentKind === "text") return !textBody.trim();
     return false;
   }, [
-    selectedMemoryId,
+    isMediaUploadingActive,
     momentKind,
     verbatimQuote,
     pickedAudioUri,
+    audioUploadError,
     pickedImageUri,
+    imageUploadError,
     pickedVideoUri,
+    videoUploadError,
     textBody,
   ]);
 
-  const handleSaveMoment = () => {
-    if (!selectedMemoryId || isSaveDisabled) return;
-    triggerHaptic("success");
+  const handleSaveMoment = async () => {
+    if (
+      isSaveDisabled ||
+      isUploading ||
+      isMediaUploadingActive ||
+      isCreatingMoment
+    )
+      return;
 
-    addMomentToMemory(selectedMemoryId, {
-      kind: momentKind,
-      verbatimQuote:
-        momentKind === "quote" && verbatimQuote.trim()
-          ? verbatimQuote.trim()
-          : undefined,
-      quoteContext:
-        momentKind === "quote" && quoteContext.trim()
-          ? quoteContext.trim()
-          : momentKind === "audio" && pickedAudioContext.trim()
-          ? pickedAudioContext.trim()
-          : undefined,
-      textBody: textBody.trim() || undefined,
-      caption:
-        momentKind === "image"
-          ? pickedImageCaption.trim() || undefined
-          : momentKind === "video"
-          ? pickedVideoCaption.trim() || undefined
-          : momentKind === "audio"
-          ? pickedAudioContext.trim() || undefined
-          : undefined,
-      mediaUri:
-        momentKind === "image"
-          ? pickedImageUri || undefined
-          : momentKind === "video"
-          ? pickedVideoUri || undefined
-          : momentKind === "audio"
-          ? pickedAudioUri || undefined
-          : undefined,
-      mediaWidth: momentKind === "image" ? pickedImageWidth : undefined,
-      mediaHeight: momentKind === "image" ? pickedImageHeight : undefined,
-      audioDurationSeconds:
-        momentKind === "audio"
-          ? pickedAudioDuration
-          : momentKind === "video"
-          ? pickedVideoDuration
-          : undefined,
-      waveformPeaks:
-        momentKind === "audio"
-          ? [0.35, 0.6, 0.85, 0.5, 0.9, 0.75, 0.4, 0.8, 0.65, 0.5]
-          : undefined,
-      assetKey: momentKind === "image" && !pickedImageUri ? "connected" : undefined,
-    });
+    let targetMemoryId = selectedMemoryId;
+    if (!targetMemoryId) {
+      if (nodes.length > 0) {
+        targetMemoryId = nodes[0]._id;
+        setSelectedMemoryId(nodes[0]._id);
+      } else {
+        Alert.alert(
+          "Chapter Required",
+          "Every moment belongs to a chapter (e.g. 'A Day at the Park' or 'First Words'). Please create a chapter first.",
+          [
+            {
+              text: "Create Chapter",
+              onPress: () => {
+                setIsCreatingNewInSheet(true);
+                setIsBottomSheetOpen(true);
+              },
+            },
+            { text: "Cancel", style: "cancel" },
+          ],
+        );
+        return;
+      }
+    }
 
-    setVerbatimQuote("");
-    setQuoteContext("");
-    setTextBody("");
-    setPickedImageUri(null);
-    setPickedImageWidth(undefined);
-    setPickedImageHeight(undefined);
-    setPickedImageCaption("");
-    setPickedVideoUri(null);
-    setPickedVideoDuration(undefined);
-    setPickedVideoCaption("");
-    setPickedAudioUri(null);
-    setPickedAudioDuration(undefined);
-    setPickedAudioContext("");
-    router.replace("/(tabs)");
+    try {
+      setIsUploading(true);
+
+      let mediaResult: ConfirmR2UploadResponse | null = null;
+
+      if (momentKind === "audio") {
+        if (isUploadingAudio) {
+          Alert.alert(
+            "Uploading Audio",
+            "Your voice recording is still uploading. Please wait a moment.",
+          );
+          return;
+        }
+        if (audioUploadError) {
+          Alert.alert("Upload Error", audioUploadError);
+          return;
+        }
+        mediaResult = uploadedAudio;
+        if (!mediaResult && pickedAudioUri) {
+          setUploadStatus("Uploading recording...");
+          mediaResult = await uploadAudioToR2({
+            fileUri: pickedAudioUri,
+            durationSeconds: pickedAudioDuration || 1,
+            childId: child?._id,
+            limits,
+            getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+            confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+          });
+          setUploadedAudio(mediaResult);
+        }
+      } else if (momentKind === "image") {
+        if (isUploadingImage) {
+          Alert.alert(
+            "Uploading Photo",
+            "Your photo is still uploading. Please wait a moment.",
+          );
+          return;
+        }
+        if (imageUploadError) {
+          Alert.alert("Upload Error", imageUploadError);
+          return;
+        }
+        mediaResult = uploadedImage;
+        if (!mediaResult && pickedImageUri) {
+          setUploadStatus("Uploading photo...");
+          mediaResult = await uploadPhotoToR2({
+            fileUri: pickedImageUri,
+            sizeBytes: pickedImageSize,
+            childId: child?._id,
+            limits,
+            getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+            confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+          });
+          setUploadedImage(mediaResult);
+        }
+      } else if (momentKind === "video") {
+        if (isUploadingVideo) {
+          Alert.alert(
+            "Uploading Video",
+            "Your video is still uploading. Please wait a moment.",
+          );
+          return;
+        }
+        if (videoUploadError) {
+          Alert.alert("Upload Error", videoUploadError);
+          return;
+        }
+        mediaResult = uploadedVideo;
+        if (!mediaResult && pickedVideoUri) {
+          setUploadStatus("Uploading video...");
+          mediaResult = await uploadVideoToR2({
+            fileUri: pickedVideoUri,
+            durationSeconds: pickedVideoDuration || 1,
+            sizeBytes: pickedVideoSize,
+            childId: child?._id,
+            limits,
+            getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+            confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+          });
+          setUploadedVideo(mediaResult);
+        }
+      }
+
+      await createMoment({
+        memoryId: targetMemoryId,
+        kind: momentKind,
+        caption:
+          momentKind === "image"
+            ? pickedImageCaption.trim() || undefined
+            : momentKind === "video"
+            ? pickedVideoCaption.trim() || undefined
+            : momentKind === "audio"
+            ? pickedAudioContext.trim() || undefined
+            : undefined,
+        verbatimQuote:
+          momentKind === "quote"
+            ? verbatimQuote.trim()
+            : undefined,
+        quoteContext:
+          momentKind === "quote"
+            ? quoteContext.trim() || undefined
+            : momentKind === "audio"
+            ? pickedAudioContext.trim() || undefined
+            : undefined,
+        textBody: momentKind === "text" ? textBody.trim() : undefined,
+        audioDurationSeconds:
+          momentKind === "audio" ? pickedAudioDuration || 1 : undefined,
+        waveformPeaks:
+          momentKind === "audio" && pickedAudioPeaks && pickedAudioPeaks.length > 0
+            ? pickedAudioPeaks
+            : undefined,
+        mediaKey: mediaResult?.fileKey,
+        mediaUrl: mediaResult?.publicUrl,
+        mediaSizeBytes: mediaResult?.sizeBytes,
+        mediaMimeType: mediaResult?.mimeType,
+        mediaWidth: momentKind === "image" ? pickedImageWidth : undefined,
+        mediaHeight: momentKind === "image" ? pickedImageHeight : undefined,
+        occurredAt: new Date().toISOString(),
+      }).unwrap();
+
+      triggerHaptic("success");
+      const currentChapterTitle = selectedMemory?.title || "Memory Chapter";
+
+      // Reset form
+      setVerbatimQuote("");
+      setQuoteContext("");
+      setTextBody("");
+      setPickedImageUri(null);
+      setPickedImageWidth(undefined);
+      setPickedImageHeight(undefined);
+      setPickedImageSize(undefined);
+      setPickedImageCaption("");
+      setPickedVideoUri(null);
+      setPickedVideoDuration(undefined);
+      setPickedVideoSize(undefined);
+      setPickedVideoCaption("");
+      setPickedAudioUri(null);
+      setPickedAudioDuration(undefined);
+      setPickedAudioPeaks(undefined);
+      setPickedAudioContext("");
+      setUploadedAudio(null);
+      setIsUploadingAudio(false);
+      setAudioUploadError(null);
+      setUploadedImage(null);
+      setIsUploadingImage(false);
+      setImageUploadError(null);
+      setUploadedVideo(null);
+      setIsUploadingVideo(false);
+      setVideoUploadError(null);
+
+      // Navigate to celebratory success screen with confetti
+      router.push({
+        pathname: "/moment-success",
+        params: {
+          memoryId: targetMemoryId,
+          kind: momentKind,
+          chapterTitle: currentChapterTitle,
+        },
+      });
+    } catch (err: any) {
+      triggerHaptic("warning");
+      Alert.alert(
+        "Save Failed",
+        err?.data?.message ||
+          err?.message ||
+          "Could not preserve moment to the archive.",
+      );
+    } finally {
+      setIsUploading(false);
+      setUploadStatus("");
+    }
   };
+
+  if (isViewer) {
+    return (
+      <View
+        style={{
+          paddingTop: insets.top + 40,
+          paddingBottom: insets.bottom + 100,
+        }}
+        className="flex-1 bg-canvas items-center justify-center px-6"
+      >
+        <View className="h-16 w-16 items-center justify-center rounded-2xl bg-ochre-soft border border-stone-line mb-4">
+          <Shield size={30} color={ArchiveColors.ochre} />
+        </View>
+        <Text className="font-serif text-2xl font-semibold text-ink text-center">
+          Family Viewer Mode
+        </Text>
+        <Text className="mt-2.5 font-sans text-sm text-ink-secondary text-center leading-relaxed max-w-[280px]">
+          You have read-only access to {childName}’s archive. You can explore memories, listen to voice notes, and read childhood quotes from the Home timeline.
+        </Text>
+        <View className="mt-6 w-full max-w-[220px]">
+          <AppButton
+            label="Explore Timeline"
+            variant="primary"
+            size="md"
+            onPress={() => router.replace("/(tabs)/home")}
+          />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView
@@ -668,9 +1335,7 @@ export default function CaptureScreen() {
                   />
                   <Text
                     className={`mt-1 font-sans text-[10px] ${
-                      isSelected
-                        ? "font-bold text-ochre"
-                        : "text-ink-secondary"
+                      isSelected ? "font-bold text-ochre" : "text-ink-secondary"
                     }`}
                   >
                     {item.label}
@@ -688,7 +1353,7 @@ export default function CaptureScreen() {
           {momentKind === "quote" ? (
             <View className="mb-5">
               <AppInput
-                label={`WHAT DID ${child.firstName.toUpperCase()} SAY?`}
+                label={`WHAT DID ${childName.toUpperCase()} SAY?`}
                 inputStyle="editorial"
                 value={verbatimQuote}
                 onChangeText={setVerbatimQuote}
@@ -709,19 +1374,29 @@ export default function CaptureScreen() {
           {momentKind === "audio" ? (
             <View className="mb-5">
               <RealAudioVoiceCard
-                childName={child.firstName}
+                childName={childName}
                 possessivePronoun={pronouns.possessiveCapitalized}
-                onAudioRecorded={(uri, duration) => {
+                audioMaxDurationSeconds={limits.audioMaxDurationSeconds}
+                onAudioRecorded={(uri, duration, peaks) => {
                   setPickedAudioUri(uri);
                   setPickedAudioDuration(duration);
+                  setPickedAudioPeaks(peaks);
+                  uploadAudioImmediately(uri, duration);
                 }}
-                onClear={() => {
-                  triggerHaptic("light");
-                  setPickedAudioUri(null);
-                  setPickedAudioDuration(undefined);
-                }}
+                onClear={handleClearAudio}
                 recordedUri={pickedAudioUri}
                 recordedDuration={pickedAudioDuration}
+                waveformPeaks={pickedAudioPeaks}
+                isUploading={isUploadingAudio}
+                isUploaded={!!uploadedAudio}
+                uploadError={audioUploadError}
+                onRetryUpload={() =>
+                  pickedAudioUri &&
+                  uploadAudioImmediately(
+                    pickedAudioUri,
+                    pickedAudioDuration || 1,
+                  )
+                }
               />
 
               {/* Optional Voice Note Context */}
@@ -729,7 +1404,7 @@ export default function CaptureScreen() {
                 label="VOICE NOTE CONTEXT (OPTIONAL)"
                 value={pickedAudioContext}
                 onChangeText={setPickedAudioContext}
-                placeholder={`What was ${child.firstName} talking about?`}
+                placeholder={`What was ${childName} talking about?`}
               />
             </View>
           ) : null}
@@ -746,12 +1421,7 @@ export default function CaptureScreen() {
                       contentFit="cover"
                     />
                     <Pressable
-                      onPress={() => {
-                        triggerHaptic("light");
-                        setPickedImageUri(null);
-                        setPickedImageWidth(undefined);
-                        setPickedImageHeight(undefined);
-                      }}
+                      onPress={handleClearImage}
                       className="absolute top-3 right-3 h-8 w-8 items-center justify-center rounded-full bg-espresso/70 active:scale-95"
                     >
                       <X size={16} color={ArchiveColors.cream} />
@@ -759,24 +1429,39 @@ export default function CaptureScreen() {
                   </View>
 
                   <View className="mt-3 flex-row items-center justify-between px-1">
-                    <Pressable
-                      onPress={handlePickImageFromLibrary}
-                      className="flex-row items-center py-1"
-                    >
-                      <ImageIcon size={14} color={ArchiveColors.ochre} />
-                      <Text className="ml-1.5 font-sans-bold text-xs text-ochre">
-                        Choose Different Photo
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={handleTakePhotoWithCamera}
-                      className="flex-row items-center py-1"
-                    >
-                      <Camera size={14} color={ArchiveColors.ochre} />
-                      <Text className="ml-1.5 font-sans-bold text-xs text-ochre">
-                        Retake
-                      </Text>
-                    </Pressable>
+                    <View className="flex-row items-center">
+                      <Pressable
+                        onPress={handlePickImageFromLibrary}
+                        className="flex-row items-center py-1 mr-3"
+                      >
+                        <ImageIcon size={14} color={ArchiveColors.ochre} />
+                        <Text className="ml-1.5 font-sans-bold text-xs text-ochre">
+                          Change
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={handleTakePhotoWithCamera}
+                        className="flex-row items-center py-1"
+                      >
+                        <Camera size={14} color={ArchiveColors.ochre} />
+                        <Text className="ml-1.5 font-sans-bold text-xs text-ochre">
+                          Retake
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <UploadStatusPill
+                      isUploading={isUploadingImage}
+                      uploaded={!!uploadedImage}
+                      error={imageUploadError}
+                      onRetry={() =>
+                        pickedImageUri &&
+                        uploadImageImmediately(
+                          pickedImageUri,
+                          pickedImageSize,
+                        )
+                      }
+                    />
                   </View>
                 </View>
               ) : (
@@ -787,9 +1472,6 @@ export default function CaptureScreen() {
                     </View>
                     <Text className="mt-3 font-serif text-lg text-ink">
                       Add a Photo
-                    </Text>
-                    <Text className="mt-1 font-sans text-xs text-ink-muted text-center">
-                      Attach a photo of Shindara to “{selectedMemory?.title}”
                     </Text>
                   </View>
 
@@ -831,23 +1513,27 @@ export default function CaptureScreen() {
               {pickedVideoUri ? (
                 <HeirloomVideoPreview
                   uri={pickedVideoUri}
-                  onClear={() => {
-                    triggerHaptic("light");
-                    setPickedVideoUri(null);
-                    setPickedVideoDuration(undefined);
-                  }}
+                  onClear={handleClearVideo}
                   onChange={handlePickVideoFromLibrary}
+                  isUploading={isUploadingVideo}
+                  isUploaded={!!uploadedVideo}
+                  uploadError={videoUploadError}
+                  onRetryUpload={() =>
+                    pickedVideoUri &&
+                    uploadVideoImmediately(
+                      pickedVideoUri,
+                      pickedVideoDuration || 1,
+                      pickedVideoSize,
+                    )
+                  }
                 />
               ) : (
                 <View className="mb-4 rounded-3xl border border-dashed border-stone-line bg-surface p-6 items-center">
                   <View className="h-14 w-14 items-center justify-center rounded-2xl bg-sand mb-3">
                     <Film size={26} color={ArchiveColors.ink} />
                   </View>
-                  <Text className="font-serif text-lg text-ink">
+                  <Text className="font-serif text-lg mb-4 text-ink">
                     Add a Video Clip
-                  </Text>
-                  <Text className="mt-1 font-sans text-xs text-ink-muted text-center mb-4">
-                    Preserved in original uncompressed quality for 20 years
                   </Text>
 
                   <Pressable
@@ -891,7 +1577,13 @@ export default function CaptureScreen() {
           <AppButton
             label="Save Moment to Memory"
             shiny
-            disabled={isSaveDisabled}
+            loading={isUploading || isMediaUploadingActive || isCreatingMoment}
+            disabled={
+              isSaveDisabled ||
+              isUploading ||
+              isMediaUploadingActive ||
+              isCreatingMoment
+            }
             haptic="success"
             onPress={handleSaveMoment}
             className="mb-3"
@@ -902,7 +1594,7 @@ export default function CaptureScreen() {
             variant="secondary"
             onPress={() => {
               triggerHaptic("light");
-              router.replace("/(tabs)");
+              router.replace("/(tabs)/home");
             }}
           />
         </Animated.View>
@@ -956,9 +1648,13 @@ export default function CaptureScreen() {
 
           {isCreatingNewInSheet ? (
             /* Inline New Memory Creator */
-            <ScrollView showsVerticalScrollIndicator={false} className="flex-1 pt-2">
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              className="flex-1 pt-2"
+            >
               <Text className="mb-5 font-sans text-xs text-ink-secondary leading-[18px]">
-                Name this chapter or outing (e.g., Saturday at the Park, Grandma’s Visit). Your current moment will be saved into it.
+                Name this chapter or outing (e.g., Saturday at the Park,
+                Grandma’s Visit). Your current moment will be saved into it.
               </Text>
 
               <AppInput
@@ -976,13 +1672,65 @@ export default function CaptureScreen() {
                 value={newMemoryLocation}
                 onChangeText={setNewMemoryLocation}
                 placeholder="e.g., Courtyard, Home, Granny’s House"
-                containerClassName="mb-6"
+                containerClassName="mb-4"
               />
+
+              {/* Date Occurred Picker */}
+              <View className="mb-6">
+                <Text className="mb-2 font-mono text-[10px] tracking-wider text-ink-muted uppercase">
+                  DATE OCCURRED
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    triggerHaptic("selection");
+                    setShowDatePicker((prev) => !prev);
+                  }}
+                  className="flex-row items-center justify-between rounded-2xl border border-stone-line bg-surface p-3.5"
+                >
+                  <View className="flex-row items-center">
+                    <Calendar size={16} color={ArchiveColors.ochre} />
+                    <Text className="ml-2.5 font-sans-medium text-sm text-ink">
+                      {new Date(
+                        Date.UTC(
+                          newMemoryDate.year,
+                          newMemoryDate.monthIndex,
+                          newMemoryDate.day,
+                        ),
+                      ).toLocaleDateString(undefined, {
+                        weekday: "short",
+                        month: "short",
+                        day: "numeric",
+                        year: "numeric",
+                      })}
+                    </Text>
+                  </View>
+                  <Text className="font-sans text-xs text-ochre">
+                    {showDatePicker ? "Done" : "Change Date"}
+                  </Text>
+                </Pressable>
+
+                {showDatePicker && (
+                  <View className="mt-2.5 overflow-hidden rounded-2xl border border-stone-line bg-surface p-2">
+                    <DateCalendarPicker
+                      value={newMemoryDate}
+                      onChange={(val) => {
+                        setNewMemoryDate(val);
+                      }}
+                      showAgeBanner={false}
+                      years={Array.from(
+                        { length: 15 },
+                        (_, i) => new Date().getFullYear() - 10 + i,
+                      )}
+                    />
+                  </View>
+                )}
+              </View>
 
               <AppButton
                 label="Create Chapter & Select"
                 shiny
-                disabled={!newMemoryTitle.trim()}
+                loading={isCreatingMemory}
+                disabled={!newMemoryTitle.trim() || isCreatingMemory}
                 onPress={handleCreateMemoryFromSheet}
                 className="mb-3"
               />
@@ -1007,43 +1755,64 @@ export default function CaptureScreen() {
                 />
               </View>
 
-              <ScrollView showsVerticalScrollIndicator={false} className="flex-1">
-                {filteredNodes.map((n) => {
-                  const isSelected = n._id === selectedMemoryId;
-                  return (
-                    <Pressable
-                      key={n._id}
-                      onPress={() => {
-                        triggerHaptic("selection");
-                        setSelectedMemoryId(n._id);
-                        setIsBottomSheetOpen(false);
-                      }}
-                      className={`mb-2.5 flex-row items-center justify-between rounded-2xl border p-4 ${
-                        isSelected
-                          ? "border-ochre bg-ochre-soft"
-                          : "border-stone-line bg-surface"
-                      }`}
-                    >
-                      <View className="flex-1 pr-3">
-                        <Text className="font-serif text-base text-ink">
-                          {n.title}
-                        </Text>
-                        <Text className="mt-0.5 font-sans text-xs text-ink-secondary">
-                          {n.moments.length} {n.moments.length === 1 ? "moment" : "moments"} · {n.displayDate}
-                        </Text>
-                      </View>
-                      <View
-                        className={`h-6 w-6 items-center justify-center rounded-full border ${
-                          isSelected ? "border-ochre bg-ochre" : "border-stone-line"
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                className="flex-1"
+              >
+                {isLoadingNodes && nodes.length === 0 ? (
+                  <View className="pt-1">
+                    <ChapterItemSkeleton />
+                    <ChapterItemSkeleton />
+                    <ChapterItemSkeleton />
+                  </View>
+                ) : (
+                  filteredNodes.map((n: MemoryNode) => {
+                    const isSelected = n._id === selectedMemoryId;
+                    return (
+                      <Pressable
+                        key={n._id}
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setSelectedMemoryId(n._id);
+                          setIsBottomSheetOpen(false);
+                        }}
+                        className={`mb-2.5 flex-row items-center justify-between rounded-2xl border p-4 ${
+                          isSelected
+                            ? "border-ochre bg-ochre-soft"
+                            : "border-stone-line bg-surface"
                         }`}
                       >
-                        {isSelected ? (
-                          <Check size={13} color={ArchiveColors.cream} strokeWidth={3} />
-                        ) : null}
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                        <View className="flex-1 pr-3">
+                          <Text className="font-serif text-base text-ink">
+                            {n.title}
+                          </Text>
+                          <Text className="mt-0.5 font-sans text-xs text-ink-secondary">
+                            {n.moments?.length || 0}{" "}
+                            {(n.moments?.length || 0) === 1
+                              ? "moment"
+                              : "moments"}{" "}
+                            · {n.displayDate}
+                          </Text>
+                        </View>
+                        <View
+                          className={`h-6 w-6 items-center justify-center rounded-full border ${
+                            isSelected
+                              ? "border-ochre bg-ochre"
+                              : "border-stone-line"
+                          }`}
+                        >
+                          {isSelected ? (
+                            <Check
+                              size={13}
+                              color={ArchiveColors.cream}
+                              strokeWidth={3}
+                            />
+                          ) : null}
+                        </View>
+                      </Pressable>
+                    );
+                  })
+                )}
 
                 {/* Quick Action: Create New Memory */}
                 <Pressable

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { forwardRef, useState } from "react";
 import { Text, TextInput, TextInputProps, View } from "react-native";
 import { ArchiveColors } from "../../constants/theme";
 
@@ -12,18 +12,24 @@ export interface AppInputProps extends TextInputProps {
   containerClassName?: string;
 }
 
-export function AppInput({
-  label,
-  inputStyle = "body",
-  helperText,
-  errorText,
-  leftIcon,
-  rightElement,
-  containerClassName = "",
-  onFocus,
-  onBlur,
-  ...inputProps
-}: AppInputProps) {
+export const AppInput = forwardRef<
+  React.ElementRef<typeof TextInput>,
+  AppInputProps
+>(function AppInput(
+  {
+    label,
+    inputStyle = "body",
+    helperText,
+    errorText,
+    leftIcon,
+    rightElement,
+    containerClassName = "",
+    onFocus,
+    onBlur,
+    ...inputProps
+  },
+  ref
+) {
   const [isFocused, setIsFocused] = useState(false);
 
   const borderClass = errorText
@@ -47,6 +53,7 @@ export function AppInput({
           {leftIcon ? <View className="mr-2.5">{leftIcon}</View> : null}
 
           <TextInput
+            ref={ref}
             placeholderTextColor={ArchiveColors.inkMuted}
             onFocus={(e) => {
               setIsFocused(true);
@@ -79,5 +86,5 @@ export function AppInput({
       ) : null}
     </View>
   );
-}
+});
 

@@ -5,7 +5,7 @@ import { ArchiveColors } from "../../constants/theme";
 export default function NativeTabsLayout() {
   return (
     <NativeTabs tintColor={ArchiveColors.ochre}>
-      <NativeTabs.Trigger name="index">
+      <NativeTabs.Trigger name="home">
         <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf={{ default: "house", selected: "house.fill" }} />
       </NativeTabs.Trigger>

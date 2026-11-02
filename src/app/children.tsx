@@ -8,10 +8,12 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Modal,
+  RefreshControl,
   ScrollView,
   Text,
   TextInput,
@@ -21,25 +23,56 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Camera, Check, Edit2, Plus, Trash2 } from "lucide-react-native";
+import LottieView from "lottie-react-native";
+import { useDispatch, useSelector } from "react-redux";
 import {
-  addChild,
-  deleteChild,
-  setActiveChild,
-  updateChild,
-  useArchiveSession,
-} from "../data/archiveData";
+  useCreateChildMutation,
+  useDeleteChildMutation,
+  useGetChildrenQuery,
+  useUpdateChildMutation,
+} from "../slices/childApiSlice";
+import { setActiveChild } from "../slices/globalAuthSlice";
+import { useGetCloudinarySignatureMutation } from "../slices/mediaApiSlice";
+import { uploadImageToCloudinary } from "../services/MediaUploader";
+import { RootState } from "../store/store";
 import { ChildGender, ChildProfile } from "../data/types";
 import { AppButton, triggerHaptic } from "../components/ui/Button";
 import {
   CalendarDateValue,
   DateCalendarPicker,
 } from "../components/ui/DateCalendarPicker";
-import { ArchiveColors } from "../constants/theme";
+import { ArchiveAssets, ArchiveColors } from "../constants/theme";
 
 export default function ChildrenScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const session = useArchiveSession();
+  const dispatch = useDispatch();
+
+  const activeChild = useSelector(
+    (state: RootState) => state.globalAuth.activeChild
+  );
+  const {
+    data: children = [],
+    isLoading: isLoadingChildren,
+    refetch: refetchChildren,
+  } = useGetChildrenQuery();
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefresh = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await refetchChildren().unwrap();
+    } catch {
+      // Handled gracefully
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, refetchChildren]);
+  const [createChild, { isLoading: isCreatingChild }] = useCreateChildMutation();
+  const [updateChildMutation, { isLoading: isUpdatingChild }] = useUpdateChildMutation();
+  const [deleteChildMutation, { isLoading: isDeletingChild }] = useDeleteChildMutation();
+  const [getCloudinarySignature] = useGetCloudinarySignatureMutation();
 
   // Edit Child Sheet State
   const [editingChild, setEditingChild] = useState<ChildProfile | null>(null);
@@ -51,10 +84,12 @@ export default function ChildrenScreen() {
     day: 19,
   });
   const [editAvatarUri, setEditAvatarUri] = useState<string | undefined>(undefined);
+  const [isUploadingEditAvatar, setIsUploadingEditAvatar] = useState(false);
 
   // Add Child Sheet State (No photo picker - creation is kept clean)
   const [isAddModalVisible, setIsAddModalVisible] = useState(false);
   const [newFirstName, setNewFirstName] = useState("");
+  const [newFirstNameError, setNewFirstNameError] = useState("");
   const [newGender, setNewGender] = useState<ChildGender>("girl");
   const [newBirthDate, setNewBirthDate] = useState<CalendarDateValue>({
     year: 2026,
@@ -92,8 +127,9 @@ export default function ChildrenScreen() {
     });
   };
 
-  // Pick Avatar strictly for Edit
+  // Pick Avatar strictly for Edit and upload directly to Cloudinary
   const handlePickEditAvatar = async () => {
+    if (isUploadingEditAvatar) return;
     triggerHaptic("light");
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -101,13 +137,49 @@ export default function ChildrenScreen() {
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.85,
+        base64: true,
       });
 
       if (!result.canceled && result.assets && result.assets[0]) {
-        setEditAvatarUri(result.assets[0].uri);
+        const pickedAsset = result.assets[0];
+        const previousAvatar = editAvatarUri;
+        const localUri = pickedAsset.uri;
+
+        setEditAvatarUri(localUri);
+        setIsUploadingEditAvatar(true);
         triggerHaptic("selection");
+
+        try {
+          const sig = await getCloudinarySignature({
+            folder: "shindara/avatars/children",
+          }).unwrap();
+
+          const uploadRes = await uploadImageToCloudinary({
+            fileUri: localUri,
+            base64: pickedAsset.base64 || undefined,
+            signatureData: sig,
+            fileName: `child_${editingChild?._id || "child"}.jpg`,
+            mimeType: pickedAsset.mimeType || "image/jpeg",
+          });
+
+          // Permanent CDN URL
+          setEditAvatarUri(uploadRes.publicUrl);
+          triggerHaptic("success");
+        } catch (uploadErr: any) {
+          console.error("Cloudinary child avatar upload error:", uploadErr);
+          triggerHaptic("warning");
+          // Revert to previous avatar so local temporary URI is not persisted
+          setEditAvatarUri(previousAvatar);
+          Alert.alert(
+            "Upload Failed",
+            uploadErr?.message || "Could not upload image to cloud storage. Please try again."
+          );
+        } finally {
+          setIsUploadingEditAvatar(false);
+        }
       }
-    } catch {
+    } catch (err: any) {
+      console.error("ImagePicker child avatar error:", err);
       Alert.alert(
         "Photo Library Error",
         "Unable to access the photo library. Please check app permissions."
@@ -116,8 +188,19 @@ export default function ChildrenScreen() {
   };
 
   // Save Edit Child
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!editingChild) return;
+
+    if (isUploadingEditAvatar) {
+      Alert.alert("Upload in Progress", "Please wait for the child’s photo to finish uploading.");
+      return;
+    }
+
+    if (editAvatarUri && !editAvatarUri.startsWith("http")) {
+      Alert.alert("Upload Incomplete", "The photo is still uploading or failed. Please wait or re-select.");
+      return;
+    }
+
     const trimmed = editFirstName.trim();
     if (!trimmed) {
       Alert.alert("Name Required", "Please enter the child’s first name.");
@@ -128,32 +211,42 @@ export default function ChildrenScreen() {
       Date.UTC(editBirthDate.year, editBirthDate.monthIndex, editBirthDate.day, 12, 0, 0)
     ).toISOString();
 
-    updateChild(editingChild._id, {
-      firstName: trimmed,
-      gender: editGender,
-      birthDate: {
-        year: editBirthDate.year,
-        monthIndex: editBirthDate.monthIndex,
-        day: editBirthDate.day,
-        isoDate,
-      },
-      avatarUri: editAvatarUri,
-    });
+    try {
+      const updated = await updateChildMutation({
+        id: editingChild._id,
+        firstName: trimmed,
+        gender: editGender,
+        birthDate: {
+          year: editBirthDate.year,
+          monthIndex: editBirthDate.monthIndex,
+          day: editBirthDate.day,
+          isoDate,
+        },
+        avatarUri: editAvatarUri,
+      }).unwrap();
 
-    triggerHaptic("success");
-    setEditingChild(null);
+      if (activeChild && activeChild._id === editingChild._id) {
+        dispatch(setActiveChild(updated));
+      }
+
+      triggerHaptic("success");
+      setEditingChild(null);
+    } catch (err: any) {
+      triggerHaptic("warning");
+      Alert.alert("Error", err?.data?.message || "Failed to update child profile.");
+    }
   };
 
   // Handle Switch Active
-  const handleSetActive = (childId: string) => {
+  const handleSetActive = (child: ChildProfile) => {
     triggerHaptic("selection");
-    setActiveChild(childId);
+    dispatch(setActiveChild(child));
     router.push("/switch-success");
   };
 
   // Handle Delete Child
   const handleDeleteChild = (child: ChildProfile) => {
-    if (session.children.length <= 1) {
+    if (children.length <= 1) {
       Alert.alert(
         "Cannot Delete",
         "Your account must have at least one child profile."
@@ -169,10 +262,15 @@ export default function ChildrenScreen() {
         {
           text: "Delete",
           style: "destructive",
-          onPress: () => {
-            deleteChild(child._id);
-            setEditingChild(null);
-            triggerHaptic("success");
+          onPress: async () => {
+            try {
+              await deleteChildMutation(child._id).unwrap();
+              setEditingChild(null);
+              triggerHaptic("success");
+            } catch (err: any) {
+              triggerHaptic("warning");
+              Alert.alert("Error", err?.data?.message || "Failed to delete child profile.");
+            }
           },
         },
       ]
@@ -180,32 +278,44 @@ export default function ChildrenScreen() {
   };
 
   // Handle Save New Child
-  const handleSaveNewChild = () => {
+  const handleSaveNewChild = async () => {
     const trimmed = newFirstName.trim();
     if (!trimmed) {
-      Alert.alert("Name Required", "Please enter the child’s first name.");
+      setNewFirstNameError("Child’s first name is required");
+      triggerHaptic("warning");
       return;
     }
+
+    setNewFirstNameError("");
 
     const isoDate = new Date(
       Date.UTC(newBirthDate.year, newBirthDate.monthIndex, newBirthDate.day, 12, 0, 0)
     ).toISOString();
 
-    addChild({
-      firstName: trimmed,
-      gender: newGender,
-      birthDate: {
-        year: newBirthDate.year,
-        monthIndex: newBirthDate.monthIndex,
-        day: newBirthDate.day,
-        isoDate,
-      },
-      coverVolumeTitle: "The Early Years",
-    });
+    try {
+      const created = await createChild({
+        firstName: trimmed,
+        gender: newGender,
+        birthDate: {
+          year: newBirthDate.year,
+          monthIndex: newBirthDate.monthIndex,
+          day: newBirthDate.day,
+          isoDate,
+        },
+        coverVolumeTitle: "The Early Years",
+      }).unwrap();
 
-    triggerHaptic("success");
-    setIsAddModalVisible(false);
-    setNewFirstName("");
+      triggerHaptic("success");
+      setIsAddModalVisible(false);
+      setNewFirstName("");
+      setNewFirstNameError("");
+      if (!activeChild) {
+        dispatch(setActiveChild(created));
+      }
+    } catch (err: any) {
+      triggerHaptic("warning");
+      setNewFirstNameError(err?.data?.message || "Failed to create child profile.");
+    }
   };
 
   return (
@@ -262,6 +372,14 @@ export default function ChildrenScreen() {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor={ArchiveColors.ochre}
+            colors={[ArchiveColors.ochre]}
+          />
+        }
         contentContainerStyle={{
           paddingTop: 20,
           paddingBottom: insets.bottom + 40,
@@ -276,127 +394,158 @@ export default function ChildrenScreen() {
         </Text>
 
         {/* Children Cards List */}
-        <View className="gap-4">
-          {session.children.map((child) => {
-            const isActive = child._id === session.child._id;
-            const ageText = getAgeDisplay(child.birthDate.isoDate);
-            const birthText = getFormattedBirthDate(child.birthDate.isoDate);
+        {isLoadingChildren ? (
+          <View className="items-center justify-center py-20 px-6">
+            <ActivityIndicator size="large" color={ArchiveColors.ochre} />
+            <Text className="mt-4 font-serif text-base text-ink">
+              Loading Archives...
+            </Text>
+          </View>
+        ) : children.length === 0 ? (
+          <View className="items-center justify-center py-12 px-6">
+            <LottieView
+              source={ArchiveAssets.lottie.emptyChildren}
+              autoPlay
+              loop
+              style={{ width: 180, height: 180 }}
+            />
+            <Text className="mt-4 text-center font-serif text-2xl text-ink">
+              No Child Profiles Yet
+            </Text>
+            <Text className="mt-2 text-center font-sans text-sm text-ink-secondary leading-5 max-w-[280px]">
+              Every heirloom begins with a first name. Add your child’s archive to begin recording their journey.
+            </Text>
+            <View className="mt-6 w-full max-w-[240px]">
+              <AppButton
+                label="Add Child Profile"
+                shiny
+                onPress={() => setIsAddModalVisible(true)}
+              />
+            </View>
+          </View>
+        ) : (
+          <View className="gap-4">
+            {children.map((child: ChildProfile) => {
+              const isActive = child._id === activeChild?._id;
+              const ageText = getAgeDisplay(child.birthDate.isoDate);
+              const birthText = getFormattedBirthDate(child.birthDate.isoDate);
 
-            return (
-              <View
-                key={child._id}
-                className={`rounded-3xl border bg-surface p-5 ${
-                  isActive ? "border-gold/60" : "border-sand-border"
-                }`}
-              >
-                <View className="flex-row items-start justify-between">
-                  <View className="flex-row items-center gap-3.5">
-                    <View className="relative">
-                      {child.avatarUri ? (
-                        <View
-                          style={{
-                            width: 56,
-                            height: 56,
-                            borderRadius: 28,
-                            overflow: "hidden",
-                            borderWidth: isActive ? 2 : 1,
-                            borderColor: isActive ? ArchiveColors.ochre : "#E8E3DA",
-                            backgroundColor: ArchiveColors.sand,
-                          }}
-                        >
-                          <Image
-                            source={{ uri: child.avatarUri }}
-                            style={{ width: "100%", height: "100%" }}
-                            contentFit="cover"
-                          />
-                        </View>
-                      ) : (
-                        <View
-                          className={`h-14 w-14 items-center justify-center rounded-full ${
-                            isActive
-                              ? "border-2 border-gold bg-sand/80"
-                              : "border border-sand-border bg-surface"
-                          }`}
-                        >
-                          <Text
-                            className={`font-serif text-2xl font-normal ${
-                              isActive ? "text-gold" : "text-ink-secondary"
+              return (
+                <View
+                  key={child._id}
+                  className={`rounded-3xl border bg-surface p-5 ${
+                    isActive ? "border-gold/60" : "border-sand-border"
+                  }`}
+                >
+                  <View className="flex-row items-start justify-between">
+                    <View className="flex-row items-center gap-3.5">
+                      <View className="relative">
+                        {child.avatarUrl || child.avatarUri ? (
+                          <View
+                            style={{
+                              width: 56,
+                              height: 56,
+                              borderRadius: 28,
+                              overflow: "hidden",
+                              borderWidth: isActive ? 2 : 1,
+                              borderColor: isActive ? ArchiveColors.ochre : "#E8E3DA",
+                              backgroundColor: ArchiveColors.sand,
+                            }}
+                          >
+                            <Image
+                              source={{ uri: (child.avatarUrl || child.avatarUri)! }}
+                              style={{ width: "100%", height: "100%" }}
+                              contentFit="cover"
+                            />
+                          </View>
+                        ) : (
+                          <View
+                            className={`h-14 w-14 items-center justify-center rounded-full ${
+                              isActive
+                                ? "border-2 border-gold bg-sand/80"
+                                : "border border-sand-border bg-surface"
                             }`}
                           >
-                            {child.firstName.charAt(0)}
-                          </Text>
-                        </View>
-                      )}
-
-                      {isActive && (
-                        <View className="absolute bottom-0 right-0 h-4 w-4 items-center justify-center rounded-full border border-surface bg-emerald-500">
-                          <Check size={9} color="#FFFFFF" strokeWidth={3} />
-                        </View>
-                      )}
-                    </View>
-
-                    <View>
-                      <View className="flex-row items-center gap-2">
-                        <Text className="font-serif text-xl font-medium text-ink">
-                          {child.firstName}
-                        </Text>
-                        {isActive && (
-                          <View className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5">
-                            <Text className="font-mono text-[10px] font-semibold text-emerald-700">
-                              Active
+                            <Text
+                              className={`font-serif text-2xl font-normal ${
+                                isActive ? "text-gold" : "text-ink-secondary"
+                              }`}
+                            >
+                              {child.firstName.charAt(0)}
                             </Text>
+                          </View>
+                        )}
+
+                        {isActive && (
+                          <View className="absolute bottom-0 right-0 h-4 w-4 items-center justify-center rounded-full border border-surface bg-emerald-500">
+                            <Check size={9} color="#FFFFFF" strokeWidth={3} />
                           </View>
                         )}
                       </View>
 
-                      <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                        {child.gender === "girl" ? "Daughter (She/Her)" : "Son (He/Him)"}
-                      </Text>
+                      <View>
+                        <View className="flex-row items-center gap-2">
+                          <Text className="font-serif text-xl font-medium text-ink">
+                            {child.firstName}
+                          </Text>
+                          {isActive && (
+                            <View className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5">
+                              <Text className="font-mono text-[10px] font-semibold text-emerald-700">
+                                Active
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+
+                        <Text className="font-sans text-xs text-ink-secondary mt-0.5">
+                          {child.gender === "girl" ? "Daughter (She/Her)" : "Son (He/Him)"}
+                        </Text>
+                      </View>
                     </View>
-                  </View>
 
-                  {/* Custom Edit Button */}
-                  <View style={{ minWidth: 70 }}>
-                    <AppButton
-                      label="Edit"
-                      variant="secondary"
-                      size="sm"
-                      fullWidth={false}
-                      leftIcon={<Edit2 size={12} color={ArchiveColors.ink} />}
-                      onPress={() => handleOpenEdit(child)}
-                    />
-                  </View>
-                </View>
-
-                {/* Metadata Row */}
-                <View className="mt-4 flex-row items-center justify-between border-t border-sand-border pt-3.5">
-                  <View className="flex-row items-center gap-2">
-                    <View className="rounded-full border border-gold/30 bg-gold/10 px-2.5 py-0.5">
-                      <Text className="font-mono text-xs font-semibold text-[#A26D23]">
-                        {ageText}
-                      </Text>
-                    </View>
-                    <Text className="font-sans text-xs text-ink-secondary">
-                      Born {birthText}
-                    </Text>
-                  </View>
-
-                  {!isActive && (
-                    <View style={{ minWidth: 92 }}>
+                    {/* Custom Edit Button */}
+                    <View style={{ minWidth: 70 }}>
                       <AppButton
-                        label="Set Active"
-                        variant="primary"
+                        label="Edit"
+                        variant="secondary"
                         size="sm"
                         fullWidth={false}
-                        onPress={() => handleSetActive(child._id)}
+                        leftIcon={<Edit2 size={12} color={ArchiveColors.ink} />}
+                        onPress={() => handleOpenEdit(child)}
                       />
                     </View>
-                  )}
+                  </View>
+
+                  {/* Metadata Row */}
+                  <View className="mt-4 flex-row items-center justify-between border-t border-sand-border pt-3.5">
+                    <View className="flex-row items-center gap-2">
+                      <View className="rounded-full border border-gold/30 bg-gold/10 px-2.5 py-0.5">
+                        <Text className="font-mono text-xs font-semibold text-[#A26D23]">
+                          {ageText}
+                        </Text>
+                      </View>
+                      <Text className="font-sans text-xs text-ink-secondary">
+                        Born {birthText}
+                      </Text>
+                    </View>
+
+                    {!isActive && (
+                      <View style={{ minWidth: 92 }}>
+                        <AppButton
+                          label="Set Active"
+                          variant="primary"
+                          size="sm"
+                          fullWidth={false}
+                          onPress={() => handleSetActive(child)}
+                        />
+                      </View>
+                    )}
+                  </View>
                 </View>
-              </View>
-            );
-          })}
-        </View>
+              );
+            })}
+          </View>
+        )}
 
         {/* Custom Add Child & Join Archive Buttons */}
         <View className="mt-6 gap-3">
@@ -478,6 +627,7 @@ export default function ChildrenScreen() {
                 <TouchableOpacity
                   activeOpacity={0.8}
                   onPress={handlePickEditAvatar}
+                  disabled={isUploadingEditAvatar}
                   className="relative"
                   style={{ width: 88, height: 88 }}
                 >
@@ -518,22 +668,59 @@ export default function ChildrenScreen() {
                     </View>
                   )}
 
-                  <View className="absolute bottom-0 right-0 h-7 w-7 items-center justify-center rounded-full bg-espresso border-2 border-canvas shadow-xs">
-                    <Camera size={13} color="#F7F5F0" />
-                  </View>
+                  {/* Uploading Spinner Overlay */}
+                  {isUploadingEditAvatar && (
+                    <View
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        borderRadius: 44,
+                        backgroundColor: "rgba(37, 32, 26, 0.65)",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <ActivityIndicator size="small" color="#C5934B" />
+                      <Text
+                        style={{
+                          color: "#F7F5F0",
+                          fontSize: 10,
+                          marginTop: 3,
+                          fontWeight: "600",
+                          letterSpacing: 0.3,
+                        }}
+                      >
+                        Uploading
+                      </Text>
+                    </View>
+                  )}
+
+                  {/* Camera badge */}
+                  {!isUploadingEditAvatar && (
+                    <View className="absolute bottom-0 right-0 h-7 w-7 items-center justify-center rounded-full bg-espresso border-2 border-canvas shadow-xs">
+                      <Camera size={13} color="#F7F5F0" />
+                    </View>
+                  )}
                 </TouchableOpacity>
 
                 <View className="mt-3 flex-row items-center gap-3">
                   <TouchableOpacity
                     onPress={handlePickEditAvatar}
-                    className="py-1 px-3.5 rounded-full bg-sand active:opacity-70 border border-sand-border"
+                    disabled={isUploadingEditAvatar}
+                    className={`py-1 px-3.5 rounded-full bg-sand border border-sand-border active:opacity-70 ${
+                      isUploadingEditAvatar ? "opacity-50" : ""
+                    }`}
                   >
                     <Text className="font-sans text-xs font-medium text-ink">
-                      {editAvatarUri ? "Change Photo" : "Upload Photo"}
+                      {isUploadingEditAvatar
+                        ? "Uploading..."
+                        : editAvatarUri
+                        ? "Change Photo"
+                        : "Upload Photo"}
                     </Text>
                   </TouchableOpacity>
 
-                  {editAvatarUri ? (
+                  {editAvatarUri && !isUploadingEditAvatar ? (
                     <TouchableOpacity
                       onPress={() => {
                         triggerHaptic("light");
@@ -621,15 +808,22 @@ export default function ChildrenScreen() {
               </View>
 
               {/* Delete Child Action if > 1 child */}
-              {session.children.length > 1 && (
+              {children.length > 1 && (
                 <TouchableOpacity
                   activeOpacity={0.7}
                   onPress={() => handleDeleteChild(editingChild)}
+                  disabled={isDeletingChild}
                   className="mt-6 mb-4 flex-row items-center justify-center gap-2 py-3"
                 >
-                  <Trash2 size={15} color="#DC2626" />
+                  {isDeletingChild ? (
+                    <ActivityIndicator size="small" color="#DC2626" />
+                  ) : (
+                    <Trash2 size={15} color="#DC2626" />
+                  )}
                   <Text className="font-sans text-xs font-semibold text-red-600">
-                    Delete {editingChild.firstName}’s Profile
+                    {isDeletingChild
+                      ? `Deleting ${editingChild.firstName}’s Profile...`
+                      : `Delete ${editingChild.firstName}’s Profile`}
                   </Text>
                 </TouchableOpacity>
               )}
@@ -643,10 +837,18 @@ export default function ChildrenScreen() {
               className="px-6 pt-3 bg-canvas"
             >
               <AppButton
-                label="Save Changes"
+                label={
+                  isUpdatingChild
+                    ? "Saving Changes..."
+                    : isUploadingEditAvatar
+                    ? "Uploading Photo..."
+                    : "Save Changes"
+                }
                 variant="primary"
                 size="lg"
-                shiny
+                shiny={!isUploadingEditAvatar && !isUpdatingChild}
+                loading={isUploadingEditAvatar || isUpdatingChild}
+                disabled={isUploadingEditAvatar || isUpdatingChild}
                 onPress={handleSaveEdit}
               />
             </View>
@@ -708,12 +910,22 @@ export default function ChildrenScreen() {
             </Text>
             <TextInput
               value={newFirstName}
-              onChangeText={setNewFirstName}
+              onChangeText={(txt) => {
+                setNewFirstName(txt);
+                if (newFirstNameError) setNewFirstNameError("");
+              }}
               placeholder="e.g. Maya or Kael"
               placeholderTextColor="#9C9488"
               autoFocus
-              className="rounded-2xl border border-sand-border bg-surface px-4 py-3.5 font-serif text-lg text-ink"
+              className={`rounded-2xl border bg-surface px-4 py-3.5 font-serif text-lg text-ink ${
+                newFirstNameError ? "border-terracotta" : "border-sand-border"
+              }`}
             />
+            {newFirstNameError ? (
+              <Text className="mt-1.5 px-1 font-sans text-xs text-terracotta">
+                {newFirstNameError}
+              </Text>
+            ) : null}
 
             {/* Gender */}
             <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
@@ -783,10 +995,12 @@ export default function ChildrenScreen() {
             className="px-6 pt-3 bg-canvas"
           >
             <AppButton
-              label="Add Child"
+              label={isCreatingChild ? "Creating Archive..." : "Add Child"}
               variant="primary"
               size="lg"
-              shiny
+              shiny={!isCreatingChild}
+              loading={isCreatingChild}
+              disabled={isCreatingChild}
               onPress={handleSaveNewChild}
             />
           </View>

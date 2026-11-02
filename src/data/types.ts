@@ -25,11 +25,16 @@ export interface FamilyMember {
   email: string;
   joinedAt: string;
   avatarUri?: string;
+  avatarUrl?: string;
   isPrimary?: boolean;
   accessLevel?: "full" | "contributor" | "viewer";
 }
 
-export type FamilyInviteRole = "co_parent" | "grandparent" | "family_member";
+export type FamilyInviteRole =
+  | "co_parent"
+  | "grandparent"
+  | "family_member"
+  | "beneficiary";
 
 export interface PendingFamilyInvite {
   _id: string;
@@ -90,11 +95,24 @@ export interface ChildProfile {
   coverVolumeTitle?: string;
   createdAt: string;
   avatarUri?: string;
+  avatarUrl?: string;
+  userAccessRole?: "creator" | "co_parent" | "contributor" | "viewer" | "beneficiary";
+  beneficiaryId?:
+    | {
+        _id: string;
+        name: string;
+        email: string;
+        roleLabel?: string;
+        avatarUrl?: string;
+      }
+    | string;
+  isReadOnly?: boolean;
 }
 
 export interface MomentItem {
   _id: string;
   memoryId: string;
+  childId?: string;
   kind: MomentKind;
   caption?: string;
   textBody?: string;
@@ -103,7 +121,11 @@ export interface MomentItem {
   audioDurationSeconds?: number;
   waveformPeaks?: number[];
   assetKey?: "hero" | "connected";
+  mediaKey?: string;
+  mediaUrl?: string;
   mediaUri?: string;
+  mediaSizeBytes?: number;
+  mediaMimeType?: string;
   mediaWidth?: number;
   mediaHeight?: number;
   ageAtCapture: AgeAtCapture;
@@ -113,6 +135,7 @@ export interface MomentItem {
     role: ArchivistRole;
     roleTitle: "Father" | "Mother" | "Guardian";
   };
+  occurredAt?: string;
   createdAt: string;
 }
 
@@ -124,7 +147,7 @@ export interface MemoryNode {
   locationName?: string;
   occurredAt: string;
   displayDate: string;
-  ageAtCapture: AgeAtCapture;
+  ageAtCapture?: AgeAtCapture;
   capturedBy: {
     memberId: string;
     name: string;
@@ -133,6 +156,7 @@ export interface MemoryNode {
   };
   moments: MomentItem[];
   isFavorite?: boolean;
+  momentsCount?: number;
 }
 
 export interface MemoryEdge {
@@ -170,9 +194,20 @@ export interface LifeBookVolume {
 
 export interface TimeCapsuleLetter {
   _id: string;
+  childId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
   title: string;
-  writtenBy: string;
-  unlockDate: string;
-  unlockMilestone: string;
+  milestone: string;
+  unlockDate: string; // ISO date string
+  content?: string | null; // Hidden if locked and caller is not author
+  mediaUrl?: string | null;
+  mediaKey?: string | null;
+  mediaType?: "image" | "audio" | null;
   isLocked: boolean;
+  isAuthor?: boolean;
+  unlockedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

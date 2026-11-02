@@ -20,17 +20,20 @@ import {
   Send,
   Share2,
   Shield,
+  Sparkles,
   Trash2,
   User,
   Users,
   X,
 } from "lucide-react-native";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   Share,
   StyleSheet,
@@ -46,14 +49,17 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppButton, AppInput, triggerHaptic } from "../components/ui";
-import { ArchiveColors } from "../constants/theme";
+import { ArchiveAssets, ArchiveColors } from "../constants/theme";
+import LottieView from "lottie-react-native";
+import { useSelector } from "react-redux";
 import {
-  cancelInvite,
-  inviteFamilyMember,
-  removeFamilyMember,
-  useArchiveSession,
-} from "../data/archiveData";
-import { FamilyInviteRole, FamilyMember, PendingFamilyInvite } from "../data/types";
+  useCancelInviteMutation,
+  useGenerateInviteMutation,
+  useGetPendingInvitesQuery,
+} from "../slices/inviteApiSlice";
+import { useGetChildrenQuery } from "../slices/childApiSlice";
+import { RootState } from "../store/store";
+import { ChildProfile, FamilyInviteRole, FamilyMember, PendingFamilyInvite } from "../data/types";
 
 interface RoleOption {
   role: FamilyInviteRole;
@@ -66,6 +72,11 @@ const INVITE_ROLES: RoleOption[] = [
     role: "co_parent",
     title: "Co-Parent",
     subtitle: "Full author access · Can capture moments, seal letters, and edit profiles",
+  },
+  {
+    role: "beneficiary",
+    title: "Child Handover (Beneficiary)",
+    subtitle: "Heirloom recipient · Unlocks her personal archive and time capsule vault",
   },
   {
     role: "grandparent",
@@ -82,26 +93,71 @@ const INVITE_ROLES: RoleOption[] = [
 export default function CoParentsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const session = useArchiveSession();
+
+  const user = useSelector((state: RootState) => state.globalAuth.user);
+  const activeChild = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const { data: children = [], refetch: refetchChildren } = useGetChildrenQuery();
+  const {
+    data: pendingInvites = [],
+    isLoading: isLoadingInvites,
+    refetch: refetchInvites,
+  } = useGetPendingInvitesQuery();
+  const [generateInviteMutation, { isLoading: isGenerating }] = useGenerateInviteMutation();
+  const [cancelInviteMutation, { isLoading: isCancelling }] = useCancelInviteMutation();
+
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefresh = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await Promise.all([
+        refetchChildren().unwrap(),
+        refetchInvites().unwrap(),
+      ]);
+    } catch {
+      // Handled gracefully
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, refetchChildren, refetchInvites]);
+
+  // Active child resolution including populated archivistIds
+  const currentChild = useMemo(() => {
+    return children.find((c: any) => c._id === activeChild?._id) || activeChild;
+  }, [children, activeChild]);
+
+  const otherContributors = useMemo(() => {
+    const list = (currentChild as any)?.archivistIds || [];
+    return list.filter((archivist: any) => {
+      const archivistId = typeof archivist === "object" ? archivist._id : archivist;
+      return archivistId && archivistId !== user?._id;
+    });
+  }, [currentChild, user?._id]);
+
+  const userAccessRole = (currentChild as any)?.userAccessRole || "co_parent";
+  const canInvite = userAccessRole === "creator" || userAccessRole === "co_parent";
 
   // Invite Modal State
   const [isInviteModalVisible, setIsInviteModalVisible] = useState(false);
   const [isChildPickerVisible, setIsChildPickerVisible] = useState(false);
   const [selectedRole, setSelectedRole] = useState<FamilyInviteRole>("co_parent");
-  const [selectedChildIds, setSelectedChildIds] = useState<string[]>([
-    session.child._id,
-  ]);
-  const [isSending, setIsSending] = useState(false);
+  const [selectedChildIds, setSelectedChildIds] = useState<string[]>(() =>
+    activeChild ? [activeChild._id] : []
+  );
+
+  const activeChildName = activeChild?.firstName || "Child";
+  const parentName = user?.name || "Parent";
 
   // Summary of selected children for the CTA row
   const selectedChildSummary = useMemo(() => {
     if (selectedChildIds.length === 0) return "Select Children";
     const names = selectedChildIds
-      .map((id) => session.children.find((c) => c._id === id)?.firstName)
+      .map((id) => children.find((c: ChildProfile) => c._id === id)?.firstName)
       .filter(Boolean);
     if (names.length <= 2) return names.join(" & ");
     return `${names[0]}, ${names[1]} +${names.length - 2}`;
-  }, [selectedChildIds, session.children]);
+  }, [selectedChildIds, children]);
 
   // Send invitation
   const handleSendInvite = async () => {
@@ -113,46 +169,63 @@ export default function CoParentsScreen() {
       return;
     }
 
-    setIsSending(true);
-    triggerHaptic("medium");
+    try {
+      triggerHaptic("medium");
+      const rolePayload =
+        selectedRole === "co_parent"
+          ? "Co-Parent"
+          : selectedRole === "beneficiary"
+          ? "Beneficiary"
+          : selectedRole === "grandparent"
+          ? "Contributor"
+          : "Viewer";
 
-    const newInvite = inviteFamilyMember({
-      role: selectedRole,
-      childIds: selectedChildIds,
-    });
+      const res = await generateInviteMutation({
+        childIds: selectedChildIds,
+        childName: selectedChildSummary,
+        role: rolePayload as any,
+      }).unwrap();
 
-    triggerHaptic("success");
-    setIsSending(false);
-    setIsInviteModalVisible(false);
+      const newInvite = res?.invite;
 
-    // Offer to share invite link immediately
-    const childNamesText = newInvite.childNames?.join(" & ") || session.child.firstName;
-    Alert.alert(
-      "Invitation Link Created",
-      `A one-time invite for ${childNamesText}’s archive has been generated. Share it with your co-parent or relative to give them access.`,
-      [
-        {
-          text: "Done",
-          style: "cancel",
-        },
-        {
-          text: "Share Link",
-          onPress: () => handleShareInvite(newInvite),
-        },
-      ]
-    );
+      triggerHaptic("success");
+      setIsInviteModalVisible(false);
 
-    setSelectedRole("co_parent");
-    setSelectedChildIds([session.child._id]);
+      Alert.alert(
+        "Invitation Code Created",
+        `A bearer invite for ${selectedChildSummary}’s archive has been generated. Share it with your co-parent to give them immediate access.`,
+        [
+          {
+            text: "Done",
+            style: "cancel",
+          },
+          {
+            text: "Share Link",
+            onPress: () => handleShareInvite(newInvite),
+          },
+        ]
+      );
+
+      if (activeChild) {
+        setSelectedChildIds([activeChild._id]);
+      }
+    } catch (err: any) {
+      triggerHaptic("warning");
+      Alert.alert(
+        "Invite Generation Failed",
+        err?.data?.message || err?.message || "Could not generate invitation code."
+      );
+    }
   };
 
   // Share invite via native iOS Share sheet
-  const handleShareInvite = async (invite: PendingFamilyInvite) => {
+  const handleShareInvite = async (invite: any) => {
     triggerHaptic("selection");
     try {
+      const code = invite?.code || invite?.inviteCode;
       await Share.share({
-        message: `Join ${session.currentParent.name} on Shindara to help preserve ${session.child.firstName}’s childhood archive:\nhttps://shindara.app/join/${invite.inviteCode}`,
-        title: `Invite to ${session.child.firstName}’s Archive`,
+        message: `Join ${parentName} on Shindara to help preserve ${activeChildName}’s childhood archive:\nhttps://shindara.enigmare.xyz/join/${code}`,
+        title: `Invite to ${activeChildName}’s Archive`,
       });
     } catch {
       // User cancelled share
@@ -160,19 +233,28 @@ export default function CoParentsScreen() {
   };
 
   // Cancel pending invite
-  const handleCancelInvite = (invite: PendingFamilyInvite) => {
-    const inviteLabel = invite.name || `code ${invite.inviteCode}`;
+  const handleCancelInvite = (invite: any) => {
+    const inviteLabel = invite.code || invite.inviteCode;
     Alert.alert(
-      "Cancel Invitation",
-      `Are you sure you want to cancel the invitation for ${inviteLabel}?`,
+      "Revoke Invitation",
+      `Are you sure you want to revoke invitation code ${inviteLabel}? Anyone with this link will no longer be able to join.`,
       [
         { text: "Keep", style: "cancel" },
         {
-          text: "Cancel Invite",
+          text: "Revoke",
           style: "destructive",
-          onPress: () => {
-            triggerHaptic("light");
-            cancelInvite(invite._id);
+          onPress: async () => {
+            try {
+              triggerHaptic("light");
+              await cancelInviteMutation({ code: invite.code }).unwrap();
+              triggerHaptic("success");
+            } catch (err: any) {
+              triggerHaptic("warning");
+              Alert.alert(
+                "Unable to Revoke",
+                err?.data?.message || err?.message || "Failed to cancel invitation."
+              );
+            }
           },
         },
       ]
@@ -182,19 +264,8 @@ export default function CoParentsScreen() {
   // Remove family member
   const handleRemoveMember = (member: FamilyMember) => {
     Alert.alert(
-      "Remove Contributor",
-      `Are you sure you want to remove ${member.name} from ${session.child.firstName}’s archive? They will no longer have access to captured memories.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Remove",
-          style: "destructive",
-          onPress: () => {
-            triggerHaptic("medium");
-            removeFamilyMember(member._id);
-          },
-        },
-      ]
+      "Primary Archivist",
+      "As the primary archivist, your account cannot be removed from this archive."
     );
   };
 
@@ -229,29 +300,41 @@ export default function CoParentsScreen() {
           Co-Parents & Family
         </Text>
 
-        <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Invite"
-              systemImage="plus"
-              onPress={() => {
-                triggerHaptic("medium");
-                setIsInviteModalVisible(true);
-              }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
-        </View>
+        {canInvite ? (
+          <View style={{ width: 44, height: 44 }}>
+            <Host style={{ width: 44, height: 44 }}>
+              <SwiftUIButton
+                label="Invite"
+                systemImage="plus"
+                onPress={() => {
+                  triggerHaptic("medium");
+                  setIsInviteModalVisible(true);
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          </View>
+        ) : (
+          <View style={{ width: 44, height: 44 }} />
+        )}
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor={ArchiveColors.ochre}
+            colors={[ArchiveColors.ochre]}
+          />
+        }
         contentContainerStyle={{
           paddingTop: 16,
           paddingBottom: insets.bottom + 40,
@@ -263,21 +346,85 @@ export default function CoParentsScreen() {
         {/* ============================================================== */}
         <View className="mb-6">
           <Text className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
-            Active Contributors ({session.familyMembers.length})
+            Active Contributors ({(user ? 1 : 0) + otherContributors.length})
           </Text>
 
           <View className="gap-3">
-            {session.familyMembers.map((member) => {
-              const isCurrentUser = member._id === session.currentParent._id;
+            {user ? (
+              <View className="rounded-2xl border border-sand-border bg-surface p-4">
+                <View className="flex-row items-center justify-between">
+                  <View className="flex-row items-center gap-3.5 flex-1">
+                    {user.avatarUrl || user.avatarUri ? (
+                      <View
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 24,
+                          overflow: "hidden",
+                          backgroundColor: ArchiveColors.sand,
+                        }}
+                      >
+                        <Image
+                          source={{ uri: (user.avatarUrl || user.avatarUri)! }}
+                          style={{ width: "100%", height: "100%" }}
+                          contentFit="cover"
+                        />
+                      </View>
+                    ) : (
+                      <View className="h-12 w-12 items-center justify-center rounded-full bg-sand">
+                        <Text className="font-serif text-lg font-semibold text-ink">
+                          {user.name.charAt(0)}
+                        </Text>
+                      </View>
+                    )}
+
+                    <View className="flex-1 mr-2">
+                      <View className="flex-row items-center gap-2 flex-wrap">
+                        <Text className="font-serif text-base font-semibold text-ink">
+                          {user.name}
+                        </Text>
+                        <View className="rounded-full bg-sand px-2 py-0.5">
+                          <Text className="font-mono text-[10px] font-semibold text-[#A26D23]">
+                            You
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text className="font-sans text-xs text-ink-secondary mt-0.5">
+                        {user.roleTitle || (user as any).roleLabel || "Primary Archivist"} · {user.email}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View className="mt-3.5 flex-row items-center justify-between border-t border-sand-border pt-2.5">
+                  <View className="flex-row items-center gap-1.5">
+                    <Shield size={12} color="#5D8C6D" />
+                    <Text className="font-mono text-[11px] text-emerald-700">
+                      Primary Archivist Access
+                    </Text>
+                  </View>
+
+                  <Text className="font-mono text-[10px] text-ink-muted">
+                    Active
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
+            {otherContributors.map((contributor: any) => {
+              const contributorName = contributor.name || "Co-Parent";
+              const contributorRole = contributor.roleLabel || "Co-Parent";
+              const contributorAvatar = contributor.avatarUrl || contributor.avatarUri;
 
               return (
                 <View
-                  key={member._id}
+                  key={contributor._id || contributor.email}
                   className="rounded-2xl border border-sand-border bg-surface p-4"
                 >
                   <View className="flex-row items-center justify-between">
                     <View className="flex-row items-center gap-3.5 flex-1">
-                      {member.avatarUri ? (
+                      {contributorAvatar ? (
                         <View
                           style={{
                             width: 48,
@@ -288,7 +435,7 @@ export default function CoParentsScreen() {
                           }}
                         >
                           <Image
-                            source={{ uri: member.avatarUri }}
+                            source={{ uri: contributorAvatar }}
                             style={{ width: "100%", height: "100%" }}
                             contentFit="cover"
                           />
@@ -296,52 +443,32 @@ export default function CoParentsScreen() {
                       ) : (
                         <View className="h-12 w-12 items-center justify-center rounded-full bg-sand">
                           <Text className="font-serif text-lg font-semibold text-ink">
-                            {member.name.charAt(0)}
+                            {contributorName.charAt(0)}
                           </Text>
                         </View>
                       )}
 
                       <View className="flex-1 mr-2">
-                        <View className="flex-row items-center gap-2 flex-wrap">
-                          <Text className="font-serif text-base font-semibold text-ink">
-                            {member.name}
-                          </Text>
-                          {isCurrentUser && (
-                            <View className="rounded-full bg-sand px-2 py-0.5">
-                              <Text className="font-mono text-[10px] font-semibold text-[#A26D23]">
-                                You
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-
+                        <Text className="font-serif text-base font-semibold text-ink">
+                          {contributorName}
+                        </Text>
                         <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                          {member.roleTitle} · {member.email}
+                          {contributorRole} {contributor.email ? `· ${contributor.email}` : ""}
                         </Text>
                       </View>
                     </View>
-
-                    {!isCurrentUser && (
-                      <TouchableOpacity
-                        activeOpacity={0.7}
-                        onPress={() => handleRemoveMember(member)}
-                        className="p-2 -mr-2 active:opacity-60"
-                      >
-                        <Trash2 size={16} color="#B86A5B" />
-                      </TouchableOpacity>
-                    )}
                   </View>
 
                   <View className="mt-3.5 flex-row items-center justify-between border-t border-sand-border pt-2.5">
                     <View className="flex-row items-center gap-1.5">
                       <Shield size={12} color="#5D8C6D" />
                       <Text className="font-mono text-[11px] text-emerald-700">
-                        Full Author Access
+                        Co-Parent Access
                       </Text>
                     </View>
 
                     <Text className="font-mono text-[10px] text-ink-muted">
-                      Member since {new Date(member.joinedAt).toLocaleDateString("en-US", { month: "short", year: "numeric" })}
+                      Active
                     </Text>
                   </View>
                 </View>
@@ -351,18 +478,109 @@ export default function CoParentsScreen() {
         </View>
 
         {/* ============================================================== */}
+        {/* 1B. HEIRLOOM BENEFICIARY (CHILD HANDOVER)                      */}
+        {/* ============================================================== */}
+        <View className="mb-6">
+          <Text className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
+            Child Handover (Beneficiary)
+          </Text>
+
+          {(currentChild as any)?.beneficiaryId && typeof (currentChild as any).beneficiaryId === "object" ? (
+            <View className="rounded-2xl border border-ochre/30 bg-[#FAF7F2] p-4 shadow-xs">
+              <View className="flex-row items-center justify-between">
+                <View className="flex-row items-center gap-3.5 flex-1">
+                  <View className="h-12 w-12 items-center justify-center rounded-full bg-ochre-soft/50 border border-ochre/40">
+                    <Sparkles size={20} color={ArchiveColors.ochre} />
+                  </View>
+
+                  <View className="flex-1 mr-2">
+                    <View className="flex-row items-center gap-2 flex-wrap">
+                      <Text className="font-serif text-base font-semibold text-ink">
+                        {(currentChild as any).beneficiaryId.name}
+                      </Text>
+                      <View className="rounded-full bg-ochre px-2 py-0.5">
+                        <Text className="font-mono text-[10px] font-semibold text-cream">
+                          Archive Recipient
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text className="font-sans text-xs text-ink-secondary mt-0.5">
+                      Child Beneficiary · {(currentChild as any).beneficiaryId.email}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              <View className="mt-3.5 flex-row items-center justify-between border-t border-sand-border pt-2.5">
+                <View className="flex-row items-center gap-1.5">
+                  <Sparkles size={12} color={ArchiveColors.ochre} />
+                  <Text className="font-mono text-[11px] text-ochre font-medium">
+                    Permanent Life Archive Handover Claimed
+                  </Text>
+                </View>
+
+                <Text className="font-mono text-[10px] text-emerald-700 font-semibold">
+                  Active
+                </Text>
+              </View>
+            </View>
+          ) : (
+            <View className="rounded-2xl border border-sand-border bg-surface p-4">
+              <View className="flex-row items-center justify-between">
+                <View className="flex-row items-center gap-3 flex-1 mr-2">
+                  <View className="h-10 w-10 items-center justify-center rounded-2xl bg-sand">
+                    <Sparkles size={18} color={ArchiveColors.ochre} />
+                  </View>
+                  <View className="flex-1">
+                    <Text className="font-serif text-sm font-bold text-ink">
+                      Awaiting Future Handover
+                    </Text>
+                    <Text className="font-sans text-xs text-ink-secondary mt-0.5 leading-snug">
+                      When {currentChild?.firstName || "your child"} comes of age, generate a dedicated Beneficiary Invite to transfer full ownership.
+                    </Text>
+                  </View>
+                </View>
+
+                {canInvite ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      triggerHaptic("medium");
+                      setSelectedRole("beneficiary");
+                      setIsInviteModalVisible(true);
+                    }}
+                    className="rounded-full bg-sand px-3 py-1.5 border border-sand-border"
+                  >
+                    <Text className="font-sans text-xs font-semibold text-ochre">
+                      Prepare
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+          )}
+        </View>
+
+        {/* ============================================================== */}
         {/* 2. PENDING INVITATIONS                                         */}
         {/* ============================================================== */}
-        {session.pendingInvites.length > 0 && (
-          <View className="mb-6">
-            <Text className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
-              Pending Invitations ({session.pendingInvites.length})
-            </Text>
+        <View className="mb-6">
+          <Text className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
+            Pending Invitations ({isLoadingInvites ? "..." : pendingInvites.length})
+          </Text>
 
+          {isLoadingInvites ? (
+            <View className="items-center justify-center py-10 px-4 rounded-2xl border border-sand-border bg-surface/40">
+              <ActivityIndicator size="small" color={ArchiveColors.ochre} />
+              <Text className="mt-2 text-center font-sans text-xs text-ink-secondary">
+                Retrieving active invitations...
+              </Text>
+            </View>
+          ) : pendingInvites.length > 0 ? (
             <View className="gap-3">
-              {session.pendingInvites.map((invite) => (
+              {pendingInvites.map((invite) => (
                 <View
-                  key={invite._id}
+                  key={invite._id || invite.code}
                   className="rounded-2xl border border-dashed border-sand-border bg-surface/70 p-4"
                 >
                   <View className="flex-row items-start justify-between">
@@ -373,20 +591,15 @@ export default function CoParentsScreen() {
 
                       <View className="flex-1 mr-2">
                         <Text className="font-serif text-[15px] font-semibold text-ink">
-                          {invite.name || "One-Time Invite"}
+                          {invite.childName || "Bearer Invitation"}
                         </Text>
                         <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                          {invite.email || "Single-use link · Awaiting claim"}
+                          Single-use bearer code · Awaiting claim
                         </Text>
                         <View className="mt-1.5 flex-row items-center gap-1.5 flex-wrap">
                           <View className="rounded-full bg-sand px-2 py-0.5">
                             <Text className="font-mono text-[10px] text-[#A26D23]">
-                              {invite.roleLabel}
-                            </Text>
-                          </View>
-                          <View className="rounded-full bg-sand/60 border border-sand-border px-2 py-0.5">
-                            <Text className="font-mono text-[10px] text-ink-muted">
-                              Access: {invite.childNames?.join(", ") || "Selected Child"}
+                              {invite.role || "Co-Parent"}
                             </Text>
                           </View>
                         </View>
@@ -404,16 +617,16 @@ export default function CoParentsScreen() {
 
                   <View className="mt-3.5 flex-row items-center justify-between border-t border-sand-border/70 pt-2.5">
                     <Text className="font-mono text-[10px] text-ink-muted">
-                      Code: {invite.inviteCode}
+                      Code: {invite.code}
                     </Text>
 
                     <TouchableOpacity
                       activeOpacity={0.7}
                       onPress={() => handleShareInvite(invite)}
-                      className="flex-row items-center gap-1 py-0.5 px-2.5 rounded-full bg-sand/80 active:opacity-70"
+                      className="flex-row items-center gap-1"
                     >
-                      <Share2 size={11} color="#C5934B" />
-                      <Text className="font-sans text-xs font-medium text-ink">
+                      <Share2 size={12} color="#C5934B" />
+                      <Text className="font-sans text-xs font-semibold text-ochre">
                         Share Link
                       </Text>
                     </TouchableOpacity>
@@ -421,23 +634,46 @@ export default function CoParentsScreen() {
                 </View>
               ))}
             </View>
-          </View>
-        )}
+          ) : (
+            <View className="items-center justify-center py-8 px-4 rounded-2xl border border-sand-border bg-surface/40">
+              <LottieView
+                source={ArchiveAssets.lottie.emptyInvites}
+                autoPlay
+                loop
+                style={{ width: 140, height: 140 }}
+              />
+              <Text className="mt-2 text-center font-serif text-lg text-ink">
+                No Pending Invitations
+              </Text>
+              <Text className="mt-1 text-center font-sans text-xs text-ink-secondary leading-4 max-w-[260px]">
+                Generate a secure bearer code to invite your co-parent or relative to {activeChildName}’s archive.
+              </Text>
+            </View>
+          )}
+        </View>
 
         {/* ============================================================== */}
         {/* 3. INVITE CTA BUTTON                                           */}
         {/* ============================================================== */}
         <View className="mt-2">
-          <AppButton
-            label="Invite Another Co-Parent or Relative"
-            variant="primary"
-            shiny
-            leftIcon={<Plus size={18} color={ArchiveColors.cream} />}
-            onPress={() => {
-              triggerHaptic("medium");
-              setIsInviteModalVisible(true);
-            }}
-          />
+          {canInvite ? (
+            <AppButton
+              label="Invite Another Co-Parent or Relative"
+              variant="primary"
+              shiny
+              leftIcon={<Plus size={18} color={ArchiveColors.cream} />}
+              onPress={() => {
+                triggerHaptic("medium");
+                setIsInviteModalVisible(true);
+              }}
+            />
+          ) : (
+            <View className="rounded-2xl border border-stone-line bg-surface p-4 items-center">
+              <Text className="font-sans text-xs text-ink-secondary text-center">
+                Only co-parents and the primary archivist can generate invitations to this archive.
+              </Text>
+            </View>
+          )}
         </View>
       </ScrollView>
 
@@ -604,13 +840,13 @@ export default function CoParentsScreen() {
             className="px-6 pt-3 bg-canvas"
           >
             <AppButton
-              label={isSending ? "Generating One-Time Link..." : "Generate One-Time Invite Link"}
+              label={isGenerating ? "Generating One-Time Link..." : "Generate One-Time Invite Link"}
               variant="primary"
               size="lg"
               shiny
               leftIcon={<Share2 size={18} color="#FAF7F2" />}
               onPress={handleSendInvite}
-              disabled={isSending}
+              disabled={isGenerating}
             />
           </View>
 
@@ -664,7 +900,7 @@ export default function CoParentsScreen() {
                   contentContainerStyle={{ paddingVertical: 8 }}
                 >
                   <View className="flex-row flex-wrap justify-around">
-                    {session.children.map((child) => {
+                    {children.map((child: ChildProfile) => {
                       const isChecked = selectedChildIds.includes(child._id);
 
                       return (
@@ -684,7 +920,7 @@ export default function CoParentsScreen() {
                         >
                           {/* Circular Avatar with Checkmark Overlay */}
                           <View className="relative mb-2">
-                            {child.avatarUri ? (
+                            {child.avatarUrl || child.avatarUri ? (
                               <View
                                 style={{
                                   width: 64,
@@ -699,7 +935,7 @@ export default function CoParentsScreen() {
                                 }}
                               >
                                 <Image
-                                  source={{ uri: child.avatarUri }}
+                                  source={{ uri: (child.avatarUrl || child.avatarUri)! }}
                                   style={{ width: "100%", height: "100%" }}
                                   contentFit="cover"
                                 />

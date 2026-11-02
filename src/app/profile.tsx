@@ -17,6 +17,7 @@ import {
 } from "lucide-react-native";
 import React, { useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -27,12 +28,14 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useDispatch, useSelector } from "react-redux";
 import { AppButton, AppInput, triggerHaptic } from "../components/ui";
 import { ArchiveColors } from "../constants/theme";
-import {
-  updateParentProfile,
-  useArchiveSession,
-} from "../data/archiveData";
+import { useUpdateProfileMutation } from "../slices/authApiSlice";
+import { setAuthenticatedUser } from "../slices/globalAuthSlice";
+import { useGetCloudinarySignatureMutation } from "../slices/mediaApiSlice";
+import { uploadImageToCloudinary } from "../services/MediaUploader";
+import { RootState } from "../store/store";
 import { ArchivistRole } from "../data/types";
 
 interface RoleOption {
@@ -56,22 +59,31 @@ const ROLES: RoleOption[] = [
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const session = useArchiveSession();
+  const dispatch = useDispatch();
 
-  const [name, setName] = useState(session.currentParent.name);
-  const [email, setEmail] = useState(session.currentParent.email);
+  const user = useSelector((state: RootState) => state.globalAuth.user);
+  const [updateProfileMutation, { isLoading: isUpdating }] = useUpdateProfileMutation();
+  const [getCloudinarySignature] = useGetCloudinarySignatureMutation();
+
+  const [name, setName] = useState(user?.name || "");
+  const [email] = useState(user?.email || "");
   const [selectedRole, setSelectedRole] = useState<RoleOption>(() => {
     return (
-      ROLES.find((r) => r.role === session.currentParent.role) || ROLES[0]
+      ROLES.find(
+        (r) =>
+          r.role === user?.role ||
+          r.roleTitle === (user as any)?.roleLabel
+      ) || ROLES[0]
     );
   });
   const [avatarUri, setAvatarUri] = useState<string | undefined>(
-    session.currentParent.avatarUri
+    user?.avatarUrl || user?.avatarUri
   );
-  const [isSaving, setIsSaving] = useState(false);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
 
-  // Pick new avatar image from camera roll
+  // Pick new avatar image from camera roll and upload directly to Cloudinary
   const handlePickAvatar = async () => {
+    if (isUploadingAvatar) return;
     triggerHaptic("light");
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -79,13 +91,50 @@ export default function ProfileScreen() {
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.85,
+        base64: true,
       });
 
       if (!result.canceled && result.assets && result.assets[0]) {
-        setAvatarUri(result.assets[0].uri);
+        const pickedAsset = result.assets[0];
+        const previousAvatar = avatarUri;
+        const localUri = pickedAsset.uri;
+
+        // Preview locally and immediately enter uploading state to lock saving
+        setAvatarUri(localUri);
+        setIsUploadingAvatar(true);
         triggerHaptic("selection");
+
+        try {
+          const sig = await getCloudinarySignature({
+            folder: "shindara/avatars/parents",
+          }).unwrap();
+
+          const uploadRes = await uploadImageToCloudinary({
+            fileUri: localUri,
+            base64: pickedAsset.base64 || undefined,
+            signatureData: sig,
+            fileName: `parent_${user?._id || "user"}.jpg`,
+            mimeType: pickedAsset.mimeType || "image/jpeg",
+          });
+
+          // Permanent CDN URL
+          setAvatarUri(uploadRes.publicUrl);
+          triggerHaptic("success");
+        } catch (uploadErr: any) {
+          console.error("Cloudinary avatar upload error:", uploadErr);
+          triggerHaptic("warning");
+          // Revert to previous confirmed avatar so local temporary URI is not persisted
+          setAvatarUri(previousAvatar);
+          Alert.alert(
+            "Upload Failed",
+            uploadErr?.message || "Could not upload image to cloud storage. Please try again."
+          );
+        } finally {
+          setIsUploadingAvatar(false);
+        }
       }
-    } catch {
+    } catch (err: any) {
+      console.error("ImagePicker error:", err);
       Alert.alert(
         "Photo Library Error",
         "Unable to access the photo library. Please check app permissions in Settings."
@@ -95,39 +144,61 @@ export default function ProfileScreen() {
 
   // Remove avatar photo
   const handleRemoveAvatar = () => {
+    if (isUploadingAvatar) return;
     triggerHaptic("light");
     setAvatarUri(undefined);
   };
 
   // Save changes
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (isUploadingAvatar) {
+      Alert.alert("Upload in Progress", "Please wait for your profile photo to finish uploading.");
+      return;
+    }
+
+    if (avatarUri && !avatarUri.startsWith("http")) {
+      Alert.alert("Upload Pending", "Your photo is still uploading or failed. Please wait or select again.");
+      return;
+    }
+
     const trimmedName = name.trim();
     if (!trimmedName) {
       Alert.alert("Name Required", "Please enter your name.");
       return;
     }
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      Alert.alert("Email Required", "Please enter your email address.");
-      return;
+    try {
+      await updateProfileMutation({
+        name: trimmedName,
+        roleLabel: selectedRole.roleTitle,
+        avatarUrl: avatarUri,
+      }).unwrap();
+
+      if (user) {
+        dispatch(
+          setAuthenticatedUser({
+            user: {
+              ...user,
+              name: trimmedName,
+              role: selectedRole.role,
+              roleTitle: selectedRole.roleTitle,
+              shortLabel: selectedRole.shortLabel,
+              avatarUrl: avatarUri,
+              avatarUri: avatarUri,
+            },
+          })
+        );
+      }
+
+      triggerHaptic("success");
+      router.back();
+    } catch (err: any) {
+      triggerHaptic("warning");
+      Alert.alert(
+        "Update Failed",
+        err?.data?.message || err?.message || "Failed to update profile."
+      );
     }
-
-    setIsSaving(true);
-    triggerHaptic("medium");
-
-    updateParentProfile({
-      name: trimmedName,
-      email: trimmedEmail,
-      role: selectedRole.role,
-      roleTitle: selectedRole.roleTitle,
-      shortLabel: selectedRole.shortLabel,
-      avatarUri: avatarUri,
-    });
-
-    triggerHaptic("success");
-    setIsSaving(false);
-    router.back();
   };
 
   return (
@@ -183,6 +254,7 @@ export default function ProfileScreen() {
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={handlePickAvatar}
+            disabled={isUploadingAvatar}
             className="relative"
             style={{ width: 96, height: 96 }}
           >
@@ -223,25 +295,61 @@ export default function ProfileScreen() {
               </View>
             )}
 
+            {/* Uploading Spinner Overlay */}
+            {isUploadingAvatar && (
+              <View
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  borderRadius: 48,
+                  backgroundColor: "rgba(37, 32, 26, 0.65)",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <ActivityIndicator size="small" color="#C5934B" />
+                <Text
+                  style={{
+                    color: "#F7F5F0",
+                    fontSize: 10,
+                    marginTop: 4,
+                    fontWeight: "600",
+                    letterSpacing: 0.3,
+                  }}
+                >
+                  Uploading
+                </Text>
+              </View>
+            )}
+
             {/* Camera badge */}
-            <View
-              className="absolute bottom-0 right-0 h-8 w-8 items-center justify-center rounded-full bg-espresso border-2 border-canvas shadow-xs"
-            >
-              <Camera size={14} color="#F7F5F0" />
-            </View>
+            {!isUploadingAvatar && (
+              <View
+                className="absolute bottom-0 right-0 h-8 w-8 items-center justify-center rounded-full bg-espresso border-2 border-canvas shadow-xs"
+              >
+                <Camera size={14} color="#F7F5F0" />
+              </View>
+            )}
           </TouchableOpacity>
 
           <View className="mt-3.5 flex-row items-center gap-3">
             <Pressable
               onPress={handlePickAvatar}
-              className="py-1 px-3.5 rounded-full bg-sand active:opacity-70 border border-sand-border"
+              disabled={isUploadingAvatar}
+              className={`py-1 px-3.5 rounded-full bg-sand border border-sand-border active:opacity-70 ${
+                isUploadingAvatar ? "opacity-50" : ""
+              }`}
             >
               <Text className="font-sans text-xs font-medium text-ink">
-                {avatarUri ? "Change Photo" : "Upload Photo"}
+                {isUploadingAvatar
+                  ? "Uploading..."
+                  : avatarUri
+                  ? "Change Photo"
+                  : "Upload Photo"}
               </Text>
             </Pressable>
 
-            {avatarUri ? (
+            {avatarUri && !isUploadingAvatar ? (
               <Pressable
                 onPress={handleRemoveAvatar}
                 className="py-1 px-2.5 rounded-full active:opacity-70"
@@ -311,7 +419,7 @@ export default function ProfileScreen() {
           <AppInput
             label="Email Address"
             value={email}
-            onChangeText={setEmail}
+            editable={false}
             placeholder="parent@example.com"
             keyboardType="email-address"
             autoCapitalize="none"
@@ -324,11 +432,12 @@ export default function ProfileScreen() {
         {/* ============================================================== */}
         <View className="mt-10">
           <AppButton
-            label={isSaving ? "Saving..." : "Save Changes"}
+            label={isUploadingAvatar ? "Uploading Photo..." : "Save Changes"}
             variant="primary"
-            shiny
+            shiny={!isUploadingAvatar}
+            loading={isUpdating || isUploadingAvatar}
             onPress={handleSave}
-            disabled={isSaving}
+            disabled={isUpdating || isUploadingAvatar}
           />
         </View>
       </ScrollView>

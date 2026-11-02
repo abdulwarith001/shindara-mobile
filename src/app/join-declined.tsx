@@ -11,14 +11,17 @@ import { UserX } from "lucide-react-native";
 import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSelector } from "react-redux";
 import { AppButton, triggerHaptic } from "../components/ui";
 import { ArchiveColors } from "../constants/theme";
-import { useArchiveSession } from "../data/archiveData";
+import { RootState } from "../store/store";
 
 export default function JoinDeclinedScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const session = useArchiveSession();
+  const isAuthenticated = useSelector(
+    (state: RootState) => state.globalAuth.isAuthenticated
+  );
   const params = useLocalSearchParams<{
     code?: string;
     childName?: string;
@@ -33,8 +36,8 @@ export default function JoinDeclinedScreen() {
 
   const handleReturnHome = () => {
     triggerHaptic("medium");
-    if (session.isAuthenticated) {
-      router.replace("/(tabs)");
+    if (isAuthenticated) {
+      router.replace("/(tabs)/home");
     } else {
       router.replace("/" as any);
     }
@@ -132,7 +135,7 @@ export default function JoinDeclinedScreen() {
         className="px-6 gap-3"
       >
         <AppButton
-          label={session.isAuthenticated ? "Return to My Archives" : "Return to Home"}
+          label={isAuthenticated ? "Return to My Archives" : "Return to Home"}
           variant="primary"
           size="lg"
           shiny

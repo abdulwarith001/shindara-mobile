@@ -1,8 +1,9 @@
 import { MenuAction, MenuView } from "@expo/ui/community/menu";
 import { Image } from "expo-image";
-import React, { useMemo } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   Alert,
+  RefreshControl,
   ScrollView,
   Text,
   TouchableOpacity,
@@ -13,44 +14,65 @@ import { useRouter } from "expo-router";
 import {
   ChevronDown,
   ChevronRight,
-  Layers,
   Lock,
   LogOut,
   Settings,
   Users,
 } from "lucide-react-native";
-import {
-  setActiveChild,
-  useArchiveSession,
-} from "../../data/archiveData";
+import { useDispatch, useSelector } from "react-redux";
 import { AppButton, triggerHaptic } from "../../components/ui/Button";
 import { ArchiveColors } from "../../constants/theme";
+import { ChildProfile } from "../../data/types";
+import { useDeleteSessionMutation } from "../../slices/authApiSlice";
+import { useGetChildrenQuery } from "../../slices/childApiSlice";
+import { setActiveChild } from "../../slices/globalAuthSlice";
+import { RootState } from "../../store/store";
 
 export default function MoreScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const session = useArchiveSession();
+  const dispatch = useDispatch();
 
-  // Navigation handlers for subpages
-  const handleFeaturePress = (featureTitle: string) => {
-    Alert.alert(
-      featureTitle,
-      `The ${featureTitle} page will open here once built.`
-    );
-  };
+  const user = useSelector((state: RootState) => state.globalAuth.user);
+  const child = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const { data: children = [], refetch: refetchChildren } = useGetChildrenQuery();
+  const [deleteSession, { isLoading: isSigningOut }] = useDeleteSessionMutation();
+
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefresh = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await refetchChildren().unwrap();
+    } catch {
+      // Handled gracefully
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, refetchChildren]);
+
+  const childName = child?.firstName || "Child";
+  const parentName = user?.name || "Parent";
+  const parentRole = user?.roleTitle || (user as any)?.roleLabel || "Parent";
 
   // Sign out confirmation
   const handleSignOut = () => {
     Alert.alert(
       "Sign Out",
-      `Are you sure you want to sign out of ${session.child.firstName}’s account?`,
+      `Are you sure you want to sign out of your account?`,
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Sign Out",
           style: "destructive",
-          onPress: () => {
-            router.replace("/");
+          onPress: async () => {
+            try {
+              triggerHaptic("selection");
+              await deleteSession().unwrap();
+            } catch {
+              // Root guard in _layout handles clean redirect even if network fails
+            }
           },
         },
       ]
@@ -61,7 +83,7 @@ export default function MoreScreen() {
   const handleCloseAccount = () => {
     Alert.alert(
       "Delete Account",
-      `Are you sure you want to delete your account? All saved memories and data for ${session.child.firstName} will be permanently removed.`,
+      `Are you sure you want to delete your account? All saved memories and data for ${childName} will be permanently removed.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -78,23 +100,18 @@ export default function MoreScreen() {
   // Menu actions for native iOS Liquid Glass dropdown
   const menuActions: MenuAction[] = useMemo(() => {
     return [
-      ...session.children.map((c) => ({
+      ...children.map((c: ChildProfile) => ({
         id: `child_${c._id}`,
         title: c.firstName,
-        state: c._id === session.child._id ? ("on" as const) : ("off" as const),
+        state: c._id === child?._id ? ("on" as const) : ("off" as const),
       })),
       {
         id: "manage_children",
-        title: "Manage Children...",
+        title: "Manage Children",
         image: "slider.horizontal.3" as MenuAction["image"],
       },
-      {
-        id: "join_archive",
-        title: "Join with Invite Code...",
-        image: "envelope.badge" as MenuAction["image"],
-      },
     ];
-  }, [session.children, session.child._id]);
+  }, [children, child?._id]);
 
   const handleMenuAction = ({
     nativeEvent,
@@ -106,15 +123,11 @@ export default function MoreScreen() {
       router.push("/children");
       return;
     }
-    if (nativeEvent.event === "join_archive") {
-      triggerHaptic("medium");
-      router.push("/join-archive");
-      return;
-    }
     const childId = nativeEvent.event.replace("child_", "");
-    if (childId !== session.child._id) {
+    const selectedChild = children.find((c: ChildProfile) => c._id === childId);
+    if (selectedChild && childId !== child?._id) {
       triggerHaptic("selection");
-      setActiveChild(childId);
+      dispatch(setActiveChild(selectedChild));
       router.push("/switch-success");
     }
   };
@@ -123,6 +136,14 @@ export default function MoreScreen() {
     <View className="flex-1 bg-canvas">
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor={ArchiveColors.ochre}
+            colors={[ArchiveColors.ochre]}
+          />
+        }
         contentContainerStyle={{
           paddingTop: insets.top + 28,
           paddingBottom: insets.bottom + 100,
@@ -134,7 +155,7 @@ export default function MoreScreen() {
         {/* ============================================================== */}
         <View className="items-center pt-2 pb-4">
           {/* Active Child Avatar */}
-          {session.child.avatarUri ? (
+          {child?.avatarUrl || child?.avatarUri ? (
             <View
               style={{
                 width: 80,
@@ -147,7 +168,7 @@ export default function MoreScreen() {
               }}
             >
               <Image
-                source={{ uri: session.child.avatarUri }}
+                source={{ uri: (child.avatarUrl || child.avatarUri)! }}
                 style={{ width: "100%", height: "100%" }}
                 contentFit="cover"
               />
@@ -155,28 +176,30 @@ export default function MoreScreen() {
           ) : (
             <View className="h-20 w-20 items-center justify-center rounded-full border-2 border-gold bg-sand/80 shadow-xs">
               <Text className="font-serif text-3xl font-normal text-gold">
-                {session.child.firstName.charAt(0)}
+                {child?.firstName ? child.firstName.charAt(0) : "C"}
               </Text>
             </View>
           )}
 
           <Text className="mt-2.5 font-serif text-xl font-medium text-ink">
-            {session.child.firstName}
+            {childName}
           </Text>
 
           {/* Switch Child Native Liquid Glass Dropdown Trigger */}
-          <MenuView
-            title="Switch Child"
-            actions={menuActions}
-            onPressAction={handleMenuAction}
-          >
-            <View className="mt-2.5 flex-row items-center gap-1.5 rounded-full border border-sand-border bg-surface px-3.5 py-1.5">
-              <Text className="font-sans text-xs font-medium text-ink">
-                Switch child
-              </Text>
-              <ChevronDown size={13} color="#9C9488" />
-            </View>
-          </MenuView>
+          <View style={{ marginTop: 10 }}>
+            <MenuView
+              title="Switch Child"
+              actions={menuActions}
+              onPressAction={handleMenuAction}
+            >
+              <View className="flex-row items-center gap-1.5 rounded-full border border-sand-border bg-surface px-3.5 py-1.5">
+                <Text className="font-sans text-xs font-medium text-ink">
+                  Switch child
+                </Text>
+                <ChevronDown size={13} color="#9C9488" />
+              </View>
+            </MenuView>
+          </View>
         </View>
 
         {/* ============================================================== */}
@@ -192,7 +215,7 @@ export default function MoreScreen() {
             className="flex-row items-center justify-between rounded-2xl border border-sand-border bg-surface px-4 py-3.5"
           >
             <View className="flex-row items-center gap-3.5">
-              {session.currentParent.avatarUri ? (
+              {user?.avatarUrl || user?.avatarUri ? (
                 <View
                   style={{
                     width: 44,
@@ -203,7 +226,7 @@ export default function MoreScreen() {
                   }}
                 >
                   <Image
-                    source={{ uri: session.currentParent.avatarUri }}
+                    source={{ uri: (user.avatarUrl || user.avatarUri)! }}
                     style={{ width: "100%", height: "100%" }}
                     contentFit="cover"
                   />
@@ -211,18 +234,18 @@ export default function MoreScreen() {
               ) : (
                 <View className="h-11 w-11 items-center justify-center rounded-full bg-sand">
                   <Text className="font-serif text-base font-semibold text-ink">
-                    {session.currentParent.name.charAt(0)}
+                    {parentName.charAt(0)}
                   </Text>
                 </View>
               )}
               <View>
                 <View className="flex-row items-center gap-1.5">
                   <Text className="font-serif text-base font-semibold text-ink">
-                    {session.currentParent.name}
+                    {parentName}
                   </Text>
                 </View>
                 <Text className="font-sans text-xs text-ink-secondary">
-                  {session.currentParent.roleTitle}
+                  {parentRole}
                 </Text>
               </View>
             </View>
@@ -272,7 +295,10 @@ export default function MoreScreen() {
             {/* Locked Future Notes */}
             <TouchableOpacity
               activeOpacity={0.7}
-              onPress={() => handleFeaturePress("Locked Future Notes")}
+              onPress={() => {
+                triggerHaptic("selection");
+                router.push("/future-notes");
+              }}
               className="flex-row items-center justify-between px-4 py-4"
             >
               <View className="flex-row items-center gap-3.5">
@@ -291,31 +317,6 @@ export default function MoreScreen() {
 
               <ChevronRight size={17} color="#9C9488" />
             </TouchableOpacity>
-
-            {/* Memory List */}
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => handleFeaturePress("Memory List")}
-              className="flex-row items-center justify-between px-4 py-4"
-            >
-              <View className="flex-row items-center gap-3.5">
-                <View className="h-9 w-9 items-center justify-center rounded-xl bg-sand/70">
-                  <Layers size={17} color="#C5934B" />
-                </View>
-                <View>
-                  <Text className="font-serif text-[15px] font-semibold text-ink">
-                    Memory List
-                  </Text>
-                  <Text className="font-sans text-xs text-ink-secondary">
-                    Browse all captured chapters & timeline
-                  </Text>
-                </View>
-              </View>
-
-              <View className="flex-row items-center gap-2">
-                <ChevronRight size={17} color="#9C9488" />
-              </View>
-            </TouchableOpacity>
           </View>
         </View>
 
@@ -330,7 +331,10 @@ export default function MoreScreen() {
           <View className="rounded-2xl border border-sand-border bg-surface overflow-hidden">
             <TouchableOpacity
               activeOpacity={0.7}
-              onPress={() => handleFeaturePress("Settings")}
+              onPress={() => {
+                triggerHaptic("selection");
+                router.push("/settings");
+              }}
               className="flex-row items-center justify-between px-4 py-4"
             >
               <View className="flex-row items-center gap-3.5">
@@ -357,11 +361,13 @@ export default function MoreScreen() {
         {/* ============================================================== */}
         <View className="mt-8 gap-3">
           <AppButton
-            label="Sign Out"
+            label={isSigningOut ? "Signing Out..." : "Sign Out"}
             variant="danger"
             size="md"
-            shiny
-            leftIcon={<LogOut size={16} color="#FFFFFF" />}
+            shiny={!isSigningOut}
+            loading={isSigningOut}
+            disabled={isSigningOut}
+            leftIcon={!isSigningOut ? <LogOut size={16} color="#FFFFFF" /> : undefined}
             onPress={handleSignOut}
           />
 
