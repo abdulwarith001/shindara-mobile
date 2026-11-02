@@ -581,6 +581,8 @@ function RealAudioVoiceCard({
   );
 }
 
+const MAX_BATCH_PHOTOS = 20;
+
 export default function CaptureScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -641,10 +643,14 @@ export default function CaptureScreen() {
 
   // Real Media Picker state
   interface SelectedPhotoItem {
+    id: string;
     uri: string;
     width?: number;
     height?: number;
     fileSize?: number;
+    isUploading?: boolean;
+    uploaded?: ConfirmR2UploadResponse | null;
+    uploadError?: string | null;
   }
   const [pickedPhotos, setPickedPhotos] = useState<SelectedPhotoItem[]>([]);
   const [focusedPhotoIndex, setFocusedPhotoIndex] = useState(0);
@@ -692,6 +698,59 @@ export default function CaptureScreen() {
     useState<ConfirmR2UploadResponse | null>(null);
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
   const [videoUploadError, setVideoUploadError] = useState<string | null>(null);
+
+  const uploadBatchPhoto = async (
+    photoId: string,
+    uri: string,
+    sizeBytes?: number,
+  ) => {
+    setPickedPhotos((prev) =>
+      prev.map((p) =>
+        p.id === photoId ? { ...p, isUploading: true, uploadError: null } : p,
+      ),
+    );
+    try {
+      const res = await uploadPhotoToR2({
+        fileUri: uri,
+        sizeBytes,
+        childId: child?._id,
+        limits,
+        getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
+        confirmR2Upload: (req) => confirmR2Upload(req).unwrap(),
+      });
+
+      setPickedPhotos((prev) => {
+        const stillPresent = prev.some((p) => p.id === photoId);
+        if (!stillPresent) {
+          // If removed while uploading, immediately purge from cloud storage
+          if (res.fileKey) {
+            deleteMedia({ fileKey: res.fileKey }).catch(() => {});
+          }
+          return prev;
+        }
+        return prev.map((p) =>
+          p.id === photoId
+            ? { ...p, isUploading: false, uploaded: res, uploadError: null }
+            : p,
+        );
+      });
+    } catch (err: any) {
+      setPickedPhotos((prev) =>
+        prev.map((p) =>
+          p.id === photoId
+            ? {
+                ...p,
+                isUploading: false,
+                uploadError:
+                  err?.data?.message ||
+                  err?.message ||
+                  "Failed to preserve photo",
+              }
+            : p,
+        ),
+      );
+    }
+  };
 
   const uploadAudioImmediately = async (uri: string, duration: number) => {
     if (uploadedAudio?.fileKey) {
@@ -792,6 +851,11 @@ export default function CaptureScreen() {
 
   const handleRemovePhoto = (index: number) => {
     triggerHaptic("light");
+    const photoToRemove = pickedPhotos[index];
+    if (photoToRemove?.uploaded?.fileKey) {
+      deleteMedia({ fileKey: photoToRemove.uploaded.fileKey }).catch(() => {});
+    }
+
     setPickedPhotos((prev) => {
       const next = prev.filter((_, i) => i !== index);
       if (next.length === 0) {
@@ -810,6 +874,11 @@ export default function CaptureScreen() {
 
   const handleClearImage = () => {
     triggerHaptic("light");
+    for (const p of pickedPhotos) {
+      if (p.uploaded?.fileKey) {
+        deleteMedia({ fileKey: p.uploaded.fileKey }).catch(() => {});
+      }
+    }
     if (uploadedImage?.fileKey) {
       const keyToDelete = uploadedImage.fileKey;
       deleteMedia({ fileKey: keyToDelete }).catch(() => {});
@@ -873,7 +942,7 @@ export default function CaptureScreen() {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
         allowsMultipleSelection: true,
-        selectionLimit: 10,
+        selectionLimit: MAX_BATCH_PHOTOS,
         quality: 0.95,
       });
 
@@ -888,24 +957,31 @@ export default function CaptureScreen() {
               continue;
             }
           }
+          const id = `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
           newItems.push({
+            id,
             uri: asset.uri,
             width: asset.width,
             height: asset.height,
             fileSize: asset.fileSize,
+            isUploading: true,
+            uploaded: null,
+            uploadError: null,
           });
         }
 
         if (newItems.length > 0) {
-          setPickedPhotos((prev) => [...prev, ...newItems].slice(0, 10));
+          setPickedPhotos((prev) => [...prev, ...newItems].slice(0, MAX_BATCH_PHOTOS));
           setPickedImageUri(newItems[0].uri);
           setPickedImageWidth(newItems[0].width);
           setPickedImageHeight(newItems[0].height);
           setPickedImageSize(newItems[0].fileSize);
           setFocusedPhotoIndex(0);
           triggerHaptic("selection");
-          if (newItems.length === 1 && pickedPhotos.length === 0) {
-            uploadImageImmediately(newItems[0].uri, newItems[0].fileSize);
+
+          // Start uploading all newly picked photos immediately in background
+          for (const item of newItems) {
+            uploadBatchPhoto(item.id, item.uri, item.fileSize);
           }
         }
       }
@@ -940,19 +1016,24 @@ export default function CaptureScreen() {
             return;
           }
         }
+        const id = `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
         const item: SelectedPhotoItem = {
+          id,
           uri: asset.uri,
           width: asset.width,
           height: asset.height,
           fileSize: asset.fileSize,
+          isUploading: true,
+          uploaded: null,
+          uploadError: null,
         };
-        setPickedPhotos((prev) => [...prev, item].slice(0, 10));
+        setPickedPhotos((prev) => [...prev, item].slice(0, MAX_BATCH_PHOTOS));
         setPickedImageUri(asset.uri);
         setPickedImageWidth(asset.width);
         setPickedImageHeight(asset.height);
         setPickedImageSize(asset.fileSize);
         triggerHaptic("selection");
-        uploadImageImmediately(asset.uri, asset.fileSize);
+        uploadBatchPhoto(item.id, item.uri, item.fileSize);
       }
     } catch {
       Alert.alert("Unable to open camera", "Please try again.");
@@ -1043,19 +1124,35 @@ export default function CaptureScreen() {
 
   const isMediaUploadingActive = useMemo(() => {
     if (momentKind === "audio") return isUploadingAudio;
-    if (momentKind === "image") return isUploadingImage;
+    if (momentKind === "image") {
+      return pickedPhotos.length > 0
+        ? pickedPhotos.some((p) => p.isUploading)
+        : isUploadingImage;
+    }
     if (momentKind === "video") return isUploadingVideo;
     return false;
-  }, [momentKind, isUploadingAudio, isUploadingImage, isUploadingVideo]);
+  }, [
+    momentKind,
+    isUploadingAudio,
+    isUploadingImage,
+    pickedPhotos,
+    isUploadingVideo,
+  ]);
 
   const isSaveDisabled = useMemo(() => {
     if (isMediaUploadingActive) return true;
     if (momentKind === "quote") return !verbatimQuote.trim();
     if (momentKind === "audio") return !pickedAudioUri || !!audioUploadError;
-    if (momentKind === "image")
-      return (
-        (pickedPhotos.length === 0 && !pickedImageUri) || !!imageUploadError
-      );
+    if (momentKind === "image") {
+      if (pickedPhotos.length === 0 && !pickedImageUri) return true;
+      if (pickedPhotos.length > 0) {
+        return (
+          pickedPhotos.some((p) => p.isUploading) ||
+          pickedPhotos.some((p) => !!p.uploadError)
+        );
+      }
+      return !!imageUploadError;
+    }
     if (momentKind === "video") return !pickedVideoUri || !!videoUploadError;
     if (momentKind === "text") return !textBody.trim();
     return false;
@@ -1137,24 +1234,13 @@ export default function CaptureScreen() {
           setUploadedAudio(mediaResult);
         }
       } else if (momentKind === "image") {
-        if (isUploadingImage) {
-          Alert.alert(
-            "Uploading Photo",
-            "Your photo is still uploading. Please wait a moment.",
-          );
-          return;
-        }
-        if (imageUploadError) {
-          Alert.alert("Upload Error", imageUploadError);
-          return;
-        }
-
         const photosToUpload =
           pickedPhotos.length > 0
             ? pickedPhotos
             : pickedImageUri
             ? [
                 {
+                  id: "single",
                   uri: pickedImageUri,
                   fileSize: pickedImageSize,
                   width: pickedImageWidth,
@@ -1168,6 +1254,29 @@ export default function CaptureScreen() {
           return;
         }
 
+        const stillUploading = photosToUpload.filter((p) => p.isUploading);
+        if (stillUploading.length > 0 || isUploadingImage) {
+          Alert.alert(
+            "Uploading Photos",
+            "Photos are still uploading to the archive. Please wait a moment.",
+          );
+          return;
+        }
+
+        const hasUploadError = photosToUpload.filter((p) => p.uploadError);
+        if (hasUploadError.length > 0) {
+          Alert.alert(
+            "Upload Error",
+            hasUploadError[0].uploadError ||
+              "One or more photos failed to upload. Please tap the thumbnail to retry.",
+          );
+          return;
+        }
+        if (imageUploadError && photosToUpload.length === 1) {
+          Alert.alert("Upload Error", imageUploadError);
+          return;
+        }
+
         for (let i = 0; i < photosToUpload.length; i++) {
           const photo = photosToUpload[i];
           setUploadStatus(
@@ -1177,7 +1286,8 @@ export default function CaptureScreen() {
           );
 
           let currentResult =
-            photosToUpload.length === 1 && uploadedImage ? uploadedImage : null;
+            photo.uploaded ||
+            (photosToUpload.length === 1 && uploadedImage ? uploadedImage : null);
 
           if (!currentResult) {
             currentResult = await uploadPhotoToR2({
@@ -1578,10 +1688,11 @@ export default function CaptureScreen() {
                           const isFocused = index === focusedPhotoIndex;
                           return (
                             <Pressable
-                              key={`${photo.uri}-${index}`}
+                              key={photo.id || `${photo.uri}-${index}`}
                               onPress={() => {
                                 triggerHaptic("selection");
                                 setFocusedPhotoIndex(index);
+                                setPickedImageUri(photo.uri);
                               }}
                               className="relative"
                             >
@@ -1602,10 +1713,30 @@ export default function CaptureScreen() {
                                   style={StyleSheet.absoluteFill}
                                   contentFit="cover"
                                 />
+
+                                {/* Individual Photo Upload Overlay */}
+                                {photo.isUploading ? (
+                                  <View className="absolute inset-0 items-center justify-center bg-espresso/50">
+                                    <ActivityIndicator size="small" color={ArchiveColors.cream} />
+                                  </View>
+                                ) : photo.uploadError ? (
+                                  <Pressable
+                                    onPress={() =>
+                                      uploadBatchPhoto(photo.id, photo.uri, photo.fileSize)
+                                    }
+                                    className="absolute inset-0 items-center justify-center bg-terracotta/60"
+                                  >
+                                    <RotateCcw size={14} color="#FAF7F2" />
+                                  </Pressable>
+                                ) : photo.uploaded ? (
+                                  <View className="absolute bottom-1 right-1 h-4 w-4 items-center justify-center rounded-full bg-sage/90">
+                                    <Check size={9} color="#FAF7F2" strokeWidth={3} />
+                                  </View>
+                                ) : null}
                               </View>
                               <Pressable
                                 onPress={() => handleRemovePhoto(index)}
-                                className="absolute -top-1 -right-1 h-5 w-5 items-center justify-center rounded-full bg-espresso"
+                                className="absolute -top-1 -right-1 h-5 w-5 items-center justify-center rounded-full bg-espresso active:scale-95 z-10"
                               >
                                 <X size={11} color={ArchiveColors.cream} />
                               </Pressable>
@@ -1613,7 +1744,7 @@ export default function CaptureScreen() {
                           );
                         })}
 
-                        {pickedPhotos.length < 10 ? (
+                        {pickedPhotos.length < MAX_BATCH_PHOTOS ? (
                           <Pressable
                             onPress={handlePickImageFromLibrary}
                             className="h-[60px] w-[60px] items-center justify-center rounded-2xl border border-dashed border-ochre/60 bg-ochre-soft/50"
@@ -1650,20 +1781,78 @@ export default function CaptureScreen() {
                       </Pressable>
                     </View>
 
-                    {pickedPhotos.length <= 1 ? (
+                    {pickedPhotos.length > 1 ? (
+                      <View className="flex-row items-center">
+                        {pickedPhotos.some((p) => p.isUploading) ? (
+                          <View className="flex-row items-center">
+                            <ActivityIndicator
+                              size="small"
+                              color={ArchiveColors.ochre}
+                              style={{ marginRight: 5 }}
+                            />
+                            <Text className="font-sans-bold text-[11px] text-ink-muted">
+                              {pickedPhotos.filter((p) => !!p.uploaded).length}/
+                              {pickedPhotos.length} preserved
+                            </Text>
+                          </View>
+                        ) : pickedPhotos.some((p) => p.uploadError) ? (
+                          <Pressable
+                            onPress={() => {
+                              for (const p of pickedPhotos) {
+                                if (p.uploadError) {
+                                  uploadBatchPhoto(p.id, p.uri, p.fileSize);
+                                }
+                              }
+                            }}
+                            className="flex-row items-center py-0.5 px-1"
+                          >
+                            <RotateCcw size={12} color={ArchiveColors.terracotta} />
+                            <Text className="ml-1 font-sans text-xs text-terracotta">
+                              Retry failed
+                            </Text>
+                          </Pressable>
+                        ) : (
+                          <View className="flex-row items-center">
+                            <Check size={13} color={ArchiveColors.sage} />
+                            <Text className="ml-1 font-sans text-xs text-sage">
+                              All {pickedPhotos.length} preserved
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    ) : (
                       <UploadStatusPill
-                        isUploading={isUploadingImage}
-                        uploaded={!!uploadedImage}
-                        error={imageUploadError}
-                        onRetry={() =>
-                          pickedImageUri &&
-                          uploadImageImmediately(
-                            pickedImageUri,
-                            pickedImageSize,
-                          )
+                        isUploading={
+                          pickedPhotos.length === 1 && pickedPhotos[0]?.isUploading
+                            ? true
+                            : isUploadingImage
                         }
+                        uploaded={
+                          pickedPhotos.length === 1 && pickedPhotos[0]?.uploaded
+                            ? true
+                            : !!uploadedImage
+                        }
+                        error={
+                          pickedPhotos.length === 1 && pickedPhotos[0]?.uploadError
+                            ? pickedPhotos[0].uploadError
+                            : imageUploadError
+                        }
+                        onRetry={() => {
+                          if (pickedPhotos.length === 1 && pickedPhotos[0]) {
+                            uploadBatchPhoto(
+                              pickedPhotos[0].id,
+                              pickedPhotos[0].uri,
+                              pickedPhotos[0].fileSize,
+                            );
+                          } else if (pickedImageUri) {
+                            uploadImageImmediately(
+                              pickedImageUri,
+                              pickedImageSize,
+                            );
+                          }
+                        }}
                       />
-                    ) : null}
+                    )}
                   </View>
                 </View>
               ) : (
@@ -1676,7 +1865,7 @@ export default function CaptureScreen() {
                       Add Photos
                     </Text>
                     <Text className="mt-1 font-sans text-xs text-ink-muted">
-                      Select 1 to 10 photos from your library
+                      Select up to {MAX_BATCH_PHOTOS} photos from your library
                     </Text>
                   </View>
 
