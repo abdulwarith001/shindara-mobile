@@ -1,10 +1,11 @@
 import React from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView } from "expo-video";
-import { Calendar, MapPin, Play } from "lucide-react-native";
+import { Calendar, MapPin, Maximize2, Play } from "lucide-react-native";
 import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
 import { MemoryNode } from "../../data/types";
+import { triggerHaptic } from "../ui";
 
 function PrologueVideoCover({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri, (p) => {
@@ -44,6 +45,7 @@ export interface ChapterPrologueLeafProps {
   coverVideoUri?: string | null;
   assetKey?: "hero" | "connected" | null;
   refreshControl?: React.ReactElement;
+  onPressPhoto?: (uri: string) => void;
 }
 
 export function ChapterPrologueLeaf({
@@ -55,6 +57,7 @@ export function ChapterPrologueLeaf({
   coverVideoUri,
   assetKey,
   refreshControl,
+  onPressPhoto,
 }: ChapterPrologueLeafProps) {
   return (
     <View style={{ width: screenWidth }} className="flex-1 px-6 justify-between">
@@ -84,9 +87,15 @@ export function ChapterPrologueLeaf({
 
         {/* Chapter Cover Visual (Photo first, then Video preview) */}
         {coverImageUri || assetKey ? (
-          <View
+          <Pressable
+            onPress={() => {
+              if (coverImageUri) {
+                triggerHaptic("selection");
+                onPressPhoto?.(coverImageUri);
+              }
+            }}
             style={{ height: Math.round(screenHeight * 0.38) }}
-            className="mb-5 w-full overflow-hidden rounded-[32px] bg-sand"
+            className="mb-5 w-full overflow-hidden rounded-[32px] bg-sand relative active:opacity-95"
           >
             <Image
               source={
@@ -100,7 +109,12 @@ export function ChapterPrologueLeaf({
               contentFit="cover"
               cachePolicy="memory-disk"
             />
-          </View>
+            {coverImageUri ? (
+              <View className="absolute bottom-3 right-3 h-8 w-8 items-center justify-center rounded-full bg-espresso/60 border border-white/20">
+                <Maximize2 size={14} color="#FAF7F2" />
+              </View>
+            ) : null}
+          </Pressable>
         ) : coverVideoUri ? (
           <View
             style={{ height: Math.round(screenHeight * 0.38) }}

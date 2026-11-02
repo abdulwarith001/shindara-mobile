@@ -1,9 +1,10 @@
 import React from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
-import { BookOpen, Quote, Volume2 } from "lucide-react-native";
+import { BookOpen, Maximize2, Quote, Volume2 } from "lucide-react-native";
 import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
 import { MomentItem } from "../../data/types";
+import { triggerHaptic } from "../ui";
 import { DetailAudioPlayer } from "./DetailAudioPlayer";
 import { DetailVideoBlock } from "./DetailVideoBlock";
 
@@ -14,6 +15,7 @@ export interface MomentNovelLeafProps {
   bottomInset: number;
   possessiveCapitalizedPronoun: string;
   refreshControl?: React.ReactElement;
+  onPressPhoto?: (uri: string) => void;
 }
 
 export function formatMomentDate(occurredAt?: string, createdAt?: string) {
@@ -33,6 +35,7 @@ export function MomentNovelLeaf({
   bottomInset,
   possessiveCapitalizedPronoun,
   refreshControl,
+  onPressPhoto,
 }: MomentNovelLeafProps) {
   const mediaSourceUri = moment.mediaUrl || moment.mediaUri;
   const dateStr = formatMomentDate(moment.occurredAt, moment.createdAt);
@@ -75,9 +78,15 @@ export function MomentNovelLeaf({
         {/* Leaf Body: Photo */}
         {moment.kind === "image" ? (
           <View className="overflow-hidden rounded-[32px] bg-sand shadow-sm">
-            <View
+            <Pressable
+              onPress={() => {
+                if (mediaSourceUri) {
+                  triggerHaptic("selection");
+                  onPressPhoto?.(mediaSourceUri);
+                }
+              }}
               style={{ height: Math.round(screenHeight * 0.62) }}
-              className="w-full"
+              className="relative w-full active:opacity-95"
             >
               <Image
                 source={
@@ -91,7 +100,12 @@ export function MomentNovelLeaf({
                 contentFit="cover"
                 cachePolicy="memory-disk"
               />
-            </View>
+
+              {/* Discreet frosted maximize button */}
+              <View className="absolute bottom-3 right-3 h-8 w-8 items-center justify-center rounded-full bg-espresso/60 border border-white/20">
+                <Maximize2 size={14} color="#FAF7F2" />
+              </View>
+            </Pressable>
             {moment.caption || moment.quoteContext ? (
               <View className="p-4 bg-surface">
                 {moment.caption ? (

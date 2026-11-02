@@ -7,4 +7,5 @@ export * from "./MomentNovelLeaf";
 export * from "./MosaicGridView";
 export * from "./EditChapterModal";
 export * from "./EditMomentModal";
+export * from "./FullscreenImageViewerModal";
 

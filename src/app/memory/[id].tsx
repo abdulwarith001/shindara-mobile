@@ -34,6 +34,7 @@ import {
   ChapterToolbar,
   EditChapterModal,
   EditMomentModal,
+  FullscreenImageViewerModal,
   MomentNovelLeaf,
   MosaicGridView,
 } from "../../components/memory";
@@ -57,6 +58,7 @@ export default function MemoryDetailScreen() {
   } = useGetMemoryByIdQuery(params.id || "", { skip: !params.id });
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [fullscreenPhotoUri, setFullscreenPhotoUri] = useState<string | null>(null);
 
   const handleRefresh = useCallback(async () => {
     if (!params.id || isRefreshing) return;
@@ -578,6 +580,7 @@ export default function MemoryDetailScreen() {
                     coverVideoUri={coverVideoUri}
                     assetKey={coverAssetKey}
                     refreshControl={refreshControlElement}
+                    onPressPhoto={setFullscreenPhotoUri}
                   />
                 );
               }
@@ -592,6 +595,7 @@ export default function MemoryDetailScreen() {
                     pronouns.possessiveCapitalized
                   }
                   refreshControl={refreshControlElement}
+                  onPressPhoto={setFullscreenPhotoUri}
                 />
               );
             }}
@@ -706,6 +710,13 @@ export default function MemoryDetailScreen() {
         coverImageUri={coverImageUri}
         coverVideoUri={coverVideoUri}
         coverAssetKey={coverAssetKey}
+      />
+
+      {/* 7. FULLSCREEN IMAGE LIGHTBOX MODAL (NO CAPTIONS) */}
+      <FullscreenImageViewerModal
+        visible={!!fullscreenPhotoUri}
+        imageUri={fullscreenPhotoUri}
+        onClose={() => setFullscreenPhotoUri(null)}
       />
     </View>
   );
