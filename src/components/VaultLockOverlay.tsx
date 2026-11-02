@@ -15,7 +15,7 @@ import { Fingerprint, Lock, ShieldCheck } from "lucide-react-native";
 import { useSelector } from "react-redux";
 import { ArchiveColors } from "../constants/theme";
 import { RootState } from "../store/store";
-import { triggerHaptic } from "./ui/Button";
+import { AppButton, triggerHaptic } from "./ui/Button";
 
 // 1 minute timeout in milliseconds
 const AUTO_LOCK_TIMEOUT_MS = 60 * 1000;
@@ -153,17 +153,16 @@ export function VaultLockOverlay() {
 
       {/* Unlock Action Button */}
       <View className="w-full items-center pb-8">
-        <TouchableOpacity
-          activeOpacity={0.85}
+        <AppButton
+          label={isAuthenticating ? "Authenticating..." : "Unlock with Face ID"}
+          variant="primary"
+          size="lg"
+          shiny
+          leftIcon={<Fingerprint size={20} color={ArchiveColors.cream} />}
           onPress={performAuthentication}
+          loading={isAuthenticating}
           disabled={isAuthenticating}
-          className="w-full flex-row items-center justify-center rounded-2xl bg-espresso py-4 active:scale-95 shadow-md"
-        >
-          <Fingerprint size={20} color={ArchiveColors.cream} />
-          <Text className="ml-2 font-sans text-sm font-semibold text-cream">
-            {isAuthenticating ? "Authenticating..." : "Unlock with Face ID"}
-          </Text>
-        </TouchableOpacity>
+        />
 
         <Text className="mt-4 font-mono text-[11px] text-ink-muted">
           Auto-locks after 1 minute of inactivity
