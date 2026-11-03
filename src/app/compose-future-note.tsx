@@ -20,7 +20,7 @@ import {
   labelStyle,
   tint,
 } from "@expo/ui/swift-ui/modifiers";
-import { Calendar } from "lucide-react-native";
+import { Calendar, ChevronLeft } from "lucide-react-native";
 
 import { RootState } from "../store/store";
 import { ArchiveColors } from "../constants/theme";
@@ -178,23 +178,36 @@ export default function ComposeFutureNoteScreen() {
         className="px-5 pb-3 flex-row items-center justify-between border-b border-sand-border/70"
       >
         <View style={{ width: 42, height: 42 }}>
-          <Host style={{ width: 42, height: 42 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 42, height: 42 }}>
+              <SwiftUIButton
+                label="Back"
+                systemImage="chevron.left"
+                onPress={() => {
+                  triggerHaptic("light");
+                  router.back();
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={() => {
                 triggerHaptic("light");
                 router.back();
               }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <View className="items-center">

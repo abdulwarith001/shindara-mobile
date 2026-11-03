@@ -50,7 +50,14 @@ export interface PendingFamilyInvite {
   claimedBy?: string;
 }
 
-export type ChildGender = "girl" | "boy";
+export type RelationshipType =
+  | "child"
+  | "partner"
+  | "friend"
+  | "family"
+  | "self";
+
+export type ChildGender = "girl" | "boy" | "female" | "male" | "other";
 
 export interface ChildPronouns {
   subject: "she" | "he";
@@ -62,7 +69,7 @@ export interface ChildPronouns {
 }
 
 export function getChildPronouns(gender: ChildGender = "girl"): ChildPronouns {
-  if (gender === "boy") {
+  if (gender === "boy" || gender === "male") {
     return {
       subject: "he",
       subjectCapitalized: "He",
@@ -85,6 +92,7 @@ export function getChildPronouns(gender: ChildGender = "girl"): ChildPronouns {
 export interface ChildProfile {
   _id: string;
   firstName: string;
+  relationshipType?: RelationshipType;
   gender: ChildGender;
   birthDate: {
     year: number;

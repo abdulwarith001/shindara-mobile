@@ -1,10 +1,11 @@
 import { apiSlice } from "./apiSlice";
-import { ChildProfile } from "../data/types";
+import { ChildGender, ChildProfile, RelationshipType } from "../data/types";
 import { setActiveChild } from "./globalAuthSlice";
 
 export interface CreateChildPayload {
   firstName: string;
-  gender: "girl" | "boy";
+  relationshipType?: RelationshipType;
+  gender: ChildGender;
   birthDate: {
     year: number;
     monthIndex: number;
@@ -18,7 +19,8 @@ export interface CreateChildPayload {
 export interface UpdateChildPayload {
   id: string;
   firstName?: string;
-  gender?: "girl" | "boy";
+  relationshipType?: RelationshipType;
+  gender?: ChildGender;
   birthDate?: {
     year: number;
     monthIndex: number;

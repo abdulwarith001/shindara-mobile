@@ -171,11 +171,13 @@ export default function SwitchSuccessScreen() {
           className="items-center"
         >
           <Text className="font-serif text-3xl font-medium text-ink text-center tracking-tight">
-            Switched to {child?.firstName || "Child"}
+            Switched to {child?.firstName || "Keepsake"}
           </Text>
           <Text className="mt-2 text-center font-sans text-sm text-ink-secondary leading-relaxed px-4">
             You are now viewing memories, voice recordings, and chapters for{" "}
-            <Text className="font-semibold text-ink">{child?.firstName || "your child"}</Text>.
+            <Text className="font-semibold text-ink">
+              {child?.firstName ? `${child.firstName}’s keepsake` : "this keepsake"}
+            </Text>.
           </Text>
         </Animated.View>
 

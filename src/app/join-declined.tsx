@@ -7,9 +7,9 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { UserX } from "lucide-react-native";
+import { UserX, X } from "lucide-react-native";
 import React from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, TouchableOpacity, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSelector } from "react-redux";
 import { AppButton, triggerHaptic } from "../components/ui";
@@ -60,20 +60,30 @@ export default function JoinDeclinedScreen() {
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Close"
-              systemImage="xmark"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 44, height: 44 }}>
+              <SwiftUIButton
+                label="Close"
+                systemImage="xmark"
+                onPress={handleReturnHome}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={handleReturnHome}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <X size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <Text className="font-serif text-lg font-semibold text-ink">

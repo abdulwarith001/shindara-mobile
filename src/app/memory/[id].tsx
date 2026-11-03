@@ -4,6 +4,7 @@ import {
   Alert,
   FlatList,
   Keyboard,
+  Modal,
   Platform,
   RefreshControl,
   Text,
@@ -15,6 +16,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSelector } from "react-redux";
 import { MenuAction } from "@expo/ui/community/menu";
+import { Edit3, PlusCircle, Share2, Trash2 } from "lucide-react-native";
 
 import { RootState } from "../../store/store";
 import { ArchiveColors } from "../../constants/theme";
@@ -23,6 +25,7 @@ import { MemoryDetailSkeleton, triggerHaptic } from "../../components/ui";
 import {
   useDeleteMemoryMutation,
   useDeleteMomentMutation,
+  useGetMemoriesQuery,
   useGetMemoryByIdQuery,
   useUpdateMemoryMutation,
   useUpdateMomentMutation,
@@ -35,6 +38,7 @@ import {
   EditChapterModal,
   EditMomentModal,
   FullscreenImageViewerModal,
+  MergeChaptersModal,
   MomentNovelLeaf,
   MosaicGridView,
 } from "../../components/memory";
@@ -56,6 +60,20 @@ export default function MemoryDetailScreen() {
     isLoading: isLoadingNode,
     refetch,
   } = useGetMemoryByIdQuery(params.id || "", { skip: !params.id });
+
+  const effectiveChildId =
+    child?._id ||
+    (typeof node?.childId === "string"
+      ? node.childId
+      : (node?.childId as any)?._id) ||
+    "";
+
+  const { data: allMemoriesData } = useGetMemoriesQuery(
+    { childId: effectiveChildId, limit: 50 },
+    { skip: !effectiveChildId }
+  );
+  const allChapters = allMemoriesData?.items || [];
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [fullscreenPhotoUri, setFullscreenPhotoUri] = useState<string | null>(null);
@@ -116,6 +134,7 @@ export default function MemoryDetailScreen() {
 
   // Share Keepsake Modal State
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isAndroidMenuOpen, setIsAndroidMenuOpen] = useState(false);
 
   const pronouns = useMemo(
     () => getChildPronouns(child?.gender || "girl"),
@@ -444,42 +463,8 @@ export default function MemoryDetailScreen() {
         }
       );
     } else {
-      Alert.alert("Chapter Actions", undefined, [
-        {
-          text: "Share Keepsake Card",
-          onPress: () => setIsShareModalOpen(true),
-        },
-        ...(!isViewer
-          ? [
-              {
-                text: "Add Moment to Chapter",
-                onPress: () =>
-                  router.push({
-                    pathname: "/(tabs)/capture",
-                    params: { memoryId: node?._id },
-                  }),
-              },
-            ]
-          : []),
-        ...(canEditCurrentLeaf
-          ? [
-              {
-                text: "Edit Chapter Details",
-                onPress: handleOpenEditChapter,
-              },
-            ]
-          : []),
-        ...(canDeleteCurrentLeaf
-          ? [
-              {
-                text: "Delete Chapter",
-                style: "destructive" as const,
-                onPress: handleDeleteChapter,
-              },
-            ]
-          : []),
-        { text: "Cancel", style: "cancel" },
-      ]);
+      triggerHaptic("selection");
+      setIsAndroidMenuOpen(true);
     }
   };
 
@@ -557,7 +542,11 @@ export default function MemoryDetailScreen() {
             pagingEnabled
             showsHorizontalScrollIndicator={false}
             keyExtractor={(item) => item.id}
-            initialScrollIndex={selectedPageIndex}
+            initialScrollIndex={
+              selectedPageIndex > 0 && selectedPageIndex < bookPages.length
+                ? selectedPageIndex
+                : undefined
+            }
             getItemLayout={(_, index) => ({
               length: screenWidth,
               offset: screenWidth * index,
@@ -655,6 +644,20 @@ export default function MemoryDetailScreen() {
         setDescription={setChapterDescription}
         location={chapterLocation}
         setLocation={setChapterLocation}
+        onMerge={() => setIsMergeModalOpen(true)}
+      />
+
+      {/* MULTI-CHAPTER MERGE MODAL */}
+      <MergeChaptersModal
+        visible={isMergeModalOpen}
+        onClose={() => setIsMergeModalOpen(false)}
+        chapters={allChapters}
+        childId={effectiveChildId}
+        initialSelectedChapterId={node?._id}
+        onMergedSuccess={(merged) => {
+          triggerHaptic("success");
+          router.replace(`/memory/${merged._id}`);
+        }}
       />
 
       {/* 5. EDIT MOMENT MODAL */}
@@ -718,6 +721,114 @@ export default function MemoryDetailScreen() {
         imageUri={fullscreenPhotoUri}
         onClose={() => setFullscreenPhotoUri(null)}
       />
+
+      {/* 8. ANDROID-NATIVE CHAPTER ACTIONS BOTTOM SHEET */}
+      {Platform.OS !== "ios" && (
+        <Modal
+          visible={isAndroidMenuOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setIsAndroidMenuOpen(false)}
+        >
+          <TouchableOpacity
+            style={{
+              flex: 1,
+              backgroundColor: "rgba(0, 0, 0, 0.45)",
+              justifyContent: "flex-end",
+            }}
+            activeOpacity={1}
+            onPress={() => setIsAndroidMenuOpen(false)}
+          >
+            <View
+              style={{
+                backgroundColor: "#FAF7F2",
+                borderTopLeftRadius: 24,
+                borderTopRightRadius: 24,
+                paddingHorizontal: 20,
+                paddingTop: 20,
+                paddingBottom: Math.max(insets.bottom, 24),
+              }}
+            >
+              <Text className="font-serif text-lg font-bold text-ink mb-3">
+                Chapter Actions
+              </Text>
+
+              <TouchableOpacity
+                className="flex-row items-center py-3.5 border-b border-sand-border active:opacity-70"
+                onPress={() => {
+                  setIsAndroidMenuOpen(false);
+                  triggerHaptic("medium");
+                  setIsShareModalOpen(true);
+                }}
+              >
+                <Share2 size={20} color={ArchiveColors.ink} />
+                <Text className="ml-3.5 font-sans text-base text-ink">
+                  Share Keepsake Card
+                </Text>
+              </TouchableOpacity>
+
+              {!isViewer && (
+                <TouchableOpacity
+                  className="flex-row items-center py-3.5 border-b border-sand-border active:opacity-70"
+                  onPress={() => {
+                    setIsAndroidMenuOpen(false);
+                    triggerHaptic("medium");
+                    router.push({
+                      pathname: "/(tabs)/capture",
+                      params: { memoryId: node?._id },
+                    });
+                  }}
+                >
+                  <PlusCircle size={20} color={ArchiveColors.ink} />
+                  <Text className="ml-3.5 font-sans text-base text-ink">
+                    Add Moment to Chapter
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {canEditCurrentLeaf && (
+                <TouchableOpacity
+                  className="flex-row items-center py-3.5 border-b border-sand-border active:opacity-70"
+                  onPress={() => {
+                    setIsAndroidMenuOpen(false);
+                    triggerHaptic("light");
+                    handleOpenEditChapter();
+                  }}
+                >
+                  <Edit3 size={20} color={ArchiveColors.ink} />
+                  <Text className="ml-3.5 font-sans text-base text-ink">
+                    Edit Chapter Details
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {canDeleteCurrentLeaf && (
+                <TouchableOpacity
+                  className="flex-row items-center py-3.5 border-b border-sand-border active:opacity-70"
+                  onPress={() => {
+                    setIsAndroidMenuOpen(false);
+                    handleDeleteChapter();
+                  }}
+                >
+                  <Trash2 size={20} color="#DC2626" />
+                  <Text className="ml-3.5 font-sans text-base text-red-600 font-medium">
+                    Delete Chapter
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                className="items-center justify-center py-3.5 mt-3 rounded-2xl bg-sand/80 active:opacity-70"
+                onPress={() => setIsAndroidMenuOpen(false)}
+              >
+                <Text className="font-sans-medium text-sm text-ink-secondary">
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+      )}
     </View>
   );
 }

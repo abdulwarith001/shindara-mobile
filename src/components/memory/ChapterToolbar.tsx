@@ -1,5 +1,5 @@
 import React from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Text, TouchableOpacity, View } from "react-native";
 import { Button as SwiftUIButton, ControlGroup, Host } from "@expo/ui/swift-ui";
 import {
   buttonStyle,
@@ -7,6 +7,7 @@ import {
   labelStyle,
   tint,
 } from "@expo/ui/swift-ui/modifiers";
+import { Share2, SlidersHorizontal, Trash2 } from "lucide-react-native";
 import { ArchiveColors } from "../../constants/theme";
 import { triggerHaptic } from "../ui";
 
@@ -80,61 +81,130 @@ export function ChapterToolbar({
         </View>
       )}
 
-      {/* Right Action Plane (Single Liquid Glass Capsule) */}
+      {/* Right Action Plane (Single Liquid Glass Capsule on iOS, Parchment Capsule on Android) */}
       {hasActions ? (
-        <View style={{ width: capsuleWidth, height: 38 }}>
-          <Host style={{ width: capsuleWidth, height: 38 }}>
-            <ControlGroup
-              modifiers={[
-                buttonStyle("glass"),
-                controlSize("regular"),
-              ]}
-            >
-              {onShare && (
-                <SwiftUIButton
-                  label="Share"
-                  systemImage="square.and.arrow.up"
-                  onPress={() => {
-                    triggerHaptic("selection");
-                    onShare();
-                  }}
-                  modifiers={[
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              )}
-              {canEdit && (
-                <SwiftUIButton
-                  label="Edit"
-                  systemImage="slider.horizontal.3"
-                  onPress={() => {
-                    triggerHaptic("selection");
-                    onEdit();
-                  }}
-                  modifiers={[
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              )}
-              {canDelete && (
-                <SwiftUIButton
-                  label="Delete"
-                  systemImage="trash"
-                  role="destructive"
-                  onPress={() => {
-                    triggerHaptic("warning");
-                    onDelete();
-                  }}
-                  modifiers={[
-                    labelStyle("iconOnly"),
-                  ]}
-                />
-              )}
-            </ControlGroup>
-          </Host>
-        </View>
+        Platform.OS === "ios" ? (
+          <View style={{ width: capsuleWidth, height: 38 }}>
+            <Host style={{ width: capsuleWidth, height: 38 }}>
+              <ControlGroup
+                modifiers={[
+                  buttonStyle("glass"),
+                  controlSize("regular"),
+                ]}
+              >
+                {onShare && (
+                  <SwiftUIButton
+                    label="Share"
+                    systemImage="square.and.arrow.up"
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      onShare();
+                    }}
+                    modifiers={[
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                )}
+                {canEdit && (
+                  <SwiftUIButton
+                    label="Edit"
+                    systemImage="slider.horizontal.3"
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      onEdit();
+                    }}
+                    modifiers={[
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                )}
+                {canDelete && (
+                  <SwiftUIButton
+                    label="Delete"
+                    systemImage="trash"
+                    role="destructive"
+                    onPress={() => {
+                      triggerHaptic("warning");
+                      onDelete();
+                    }}
+                    modifiers={[
+                      labelStyle("iconOnly"),
+                    ]}
+                  />
+                )}
+              </ControlGroup>
+            </Host>
+          </View>
+        ) : (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              backgroundColor: "rgba(235, 230, 222, 0.9)",
+              borderRadius: 20,
+              paddingHorizontal: 4,
+              paddingVertical: 3,
+              gap: 4,
+            }}
+          >
+            {onShare && (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("selection");
+                  onShare();
+                }}
+                activeOpacity={0.7}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Share2 size={18} color={ArchiveColors.ink} />
+              </TouchableOpacity>
+            )}
+            {canEdit && (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("selection");
+                  onEdit();
+                }}
+                activeOpacity={0.7}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <SlidersHorizontal size={18} color={ArchiveColors.ink} />
+              </TouchableOpacity>
+            )}
+            {canDelete && (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("warning");
+                  onDelete();
+                }}
+                activeOpacity={0.7}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Trash2 size={18} color="#DC2626" />
+              </TouchableOpacity>
+            )}
+          </View>
+        )
       ) : null}
     </View>
   );

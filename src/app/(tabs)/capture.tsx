@@ -40,6 +40,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -583,6 +584,40 @@ function RealAudioVoiceCard({
 
 const MAX_BATCH_PHOTOS = 20;
 
+function formatDateTitle(date: Date): string {
+  const months = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
+  const m = months[date.getMonth()];
+  const d = date.getDate();
+  const y = date.getFullYear();
+  const nth = (n: number) => {
+    if (n > 3 && n < 21) return "th";
+    switch (n % 10) {
+      case 1:
+        return "st";
+      case 2:
+        return "nd";
+      case 3:
+        return "rd";
+      default:
+        return "th";
+    }
+  };
+  return `${m} ${d}${nth(d)}, ${y}`;
+}
+
 export default function CaptureScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -616,16 +651,16 @@ export default function CaptureScreen() {
   });
   const [showDatePicker, setShowDatePicker] = useState(false);
 
-  // Active Memory & Moment State
-  const [selectedMemoryId, setSelectedMemoryId] = useState<string>("");
+  // Active Memory & Moment State (defaults to "" = auto-create chapter by date)
+  const [selectedMemoryId, setSelectedMemoryId] = useState<string>(
+    params.memoryId || ""
+  );
 
   useEffect(() => {
     if (params.memoryId) {
       setSelectedMemoryId(params.memoryId);
-    } else if (nodes.length > 0 && !selectedMemoryId) {
-      setSelectedMemoryId(nodes[0]._id);
     }
-  }, [params.memoryId, nodes, selectedMemoryId]);
+  }, [params.memoryId]);
   const [momentKind, setMomentKind] = useState<MomentKind>("quote");
   const [verbatimQuote, setVerbatimQuote] = useState("");
   const [quoteContext, setQuoteContext] = useState("");
@@ -648,6 +683,8 @@ export default function CaptureScreen() {
     width?: number;
     height?: number;
     fileSize?: number;
+    mimeType?: string;
+    fileName?: string;
     isUploading?: boolean;
     uploaded?: ConfirmR2UploadResponse | null;
     uploadError?: string | null;
@@ -703,6 +740,8 @@ export default function CaptureScreen() {
     photoId: string,
     uri: string,
     sizeBytes?: number,
+    mimeType?: string,
+    fileName?: string,
   ) => {
     setPickedPhotos((prev) =>
       prev.map((p) =>
@@ -713,6 +752,8 @@ export default function CaptureScreen() {
       const res = await uploadPhotoToR2({
         fileUri: uri,
         sizeBytes,
+        mimeType,
+        fileName,
         childId: child?._id,
         limits,
         getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
@@ -778,7 +819,12 @@ export default function CaptureScreen() {
     }
   };
 
-  const uploadImageImmediately = async (uri: string, sizeBytes?: number) => {
+  const uploadImageImmediately = async (
+    uri: string,
+    sizeBytes?: number,
+    mimeType?: string,
+    fileName?: string,
+  ) => {
     if (uploadedImage?.fileKey) {
       deleteMedia({ fileKey: uploadedImage.fileKey }).catch(() => {});
     }
@@ -789,6 +835,8 @@ export default function CaptureScreen() {
       const res = await uploadPhotoToR2({
         fileUri: uri,
         sizeBytes,
+        mimeType,
+        fileName,
         childId: child?._id,
         limits,
         getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
@@ -915,8 +963,10 @@ export default function CaptureScreen() {
 
   const childName = child?.firstName || "Child";
 
+  const todayDateTitle = useMemo(() => formatDateTitle(new Date()), []);
+
   const selectedMemory = useMemo(
-    () => nodes.find((n: MemoryNode) => n._id === selectedMemoryId) ?? nodes[0],
+    () => nodes.find((n: MemoryNode) => n._id === selectedMemoryId) ?? null,
     [nodes, selectedMemoryId],
   );
 
@@ -964,6 +1014,8 @@ export default function CaptureScreen() {
             width: asset.width,
             height: asset.height,
             fileSize: asset.fileSize,
+            mimeType: asset.mimeType,
+            fileName: asset.fileName ?? undefined,
             isUploading: true,
             uploaded: null,
             uploadError: null,
@@ -981,7 +1033,13 @@ export default function CaptureScreen() {
 
           // Start uploading all newly picked photos immediately in background
           for (const item of newItems) {
-            uploadBatchPhoto(item.id, item.uri, item.fileSize);
+            uploadBatchPhoto(
+              item.id,
+              item.uri,
+              item.fileSize,
+              item.mimeType,
+              item.fileName,
+            );
           }
         }
       }
@@ -1023,6 +1081,8 @@ export default function CaptureScreen() {
           width: asset.width,
           height: asset.height,
           fileSize: asset.fileSize,
+          mimeType: asset.mimeType,
+          fileName: asset.fileName ?? undefined,
           isUploading: true,
           uploaded: null,
           uploadError: null,
@@ -1033,7 +1093,13 @@ export default function CaptureScreen() {
         setPickedImageHeight(asset.height);
         setPickedImageSize(asset.fileSize);
         triggerHaptic("selection");
-        uploadBatchPhoto(item.id, item.uri, item.fileSize);
+        uploadBatchPhoto(
+          item.id,
+          item.uri,
+          item.fileSize,
+          item.mimeType,
+          item.fileName,
+        );
       }
     } catch {
       Alert.alert("Unable to open camera", "Please try again.");
@@ -1180,24 +1246,30 @@ export default function CaptureScreen() {
       return;
 
     let targetMemoryId = selectedMemoryId;
+    let targetChapterTitle = selectedMemory?.title;
+
     if (!targetMemoryId) {
-      if (nodes.length > 0) {
-        targetMemoryId = nodes[0]._id;
-        setSelectedMemoryId(nodes[0]._id);
-      } else {
+      if (!child?._id) {
         Alert.alert(
-          "Chapter Required",
-          "Every moment belongs to a chapter (e.g. 'A Day at the Park' or 'First Words'). Please create a chapter first.",
-          [
-            {
-              text: "Create Chapter",
-              onPress: () => {
-                setIsCreatingNewInSheet(true);
-                setIsBottomSheetOpen(true);
-              },
-            },
-            { text: "Cancel", style: "cancel" },
-          ],
+          "Keepsake Required",
+          "Please select a keepsake before preserving memories."
+        );
+        return;
+      }
+      try {
+        const dateTitle = formatDateTitle(new Date());
+        setUploadStatus("Creating chapter for today...");
+        const createdMemory = await createMemory({
+          childId: child._id,
+          title: dateTitle,
+          occurredAt: new Date().toISOString(),
+        }).unwrap();
+        targetMemoryId = createdMemory._id;
+        targetChapterTitle = createdMemory.title;
+      } catch (err: any) {
+        Alert.alert(
+          "Failed to Create Chapter",
+          err?.data?.message || "Could not automatically create chapter for today."
         );
         return;
       }
@@ -1293,6 +1365,8 @@ export default function CaptureScreen() {
             currentResult = await uploadPhotoToR2({
               fileUri: photo.uri,
               sizeBytes: photo.fileSize,
+              mimeType: photo.mimeType,
+              fileName: photo.fileName,
               childId: child?._id,
               limits,
               getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
@@ -1315,7 +1389,8 @@ export default function CaptureScreen() {
         }
 
         triggerHaptic("success");
-        const currentChapterTitle = selectedMemory?.title || "Memory Chapter";
+        const currentChapterTitle =
+          targetChapterTitle || selectedMemory?.title || "Memory Chapter";
 
         // Reset form
         setPickedPhotos([]);
@@ -1402,7 +1477,8 @@ export default function CaptureScreen() {
       }).unwrap();
 
       triggerHaptic("success");
-      const currentChapterTitle = selectedMemory?.title || "Memory Chapter";
+      const currentChapterTitle =
+        targetChapterTitle || selectedMemory?.title || "Memory Chapter";
 
       // Reset form
       setVerbatimQuote("");
@@ -1509,13 +1585,15 @@ export default function CaptureScreen() {
           >
             <View className="flex-1 pr-2">
               <Text className="font-mono text-[10px] uppercase tracking-wider text-ink-muted">
-                SAVING TO MEMORY:
+                SAVING TO CHAPTER:
               </Text>
-              <Text className="mt-0.5 font-serif text-lg text-ink">
-                {selectedMemory?.title || "Choose a memory..."}
+              <Text className="mt-0.5 font-serif text-lg text-ink font-semibold">
+                {selectedMemory ? selectedMemory.title : `New Chapter · ${todayDateTitle}`}
               </Text>
-              <Text className="mt-0.5 font-sans text-xs text-ink-muted">
-                {selectedMemory?.moments.length || 0} moments in this chapter
+              <Text className="mt-0.5 font-sans text-xs text-ochre">
+                {selectedMemory
+                  ? `${selectedMemory.moments?.length || 0} moments in this chapter`
+                  : "Auto-creates chapter dated today · Tap to change"}
               </Text>
             </View>
             <View className="rounded-full bg-sand px-3 py-1.5 flex-row items-center">
@@ -2006,7 +2084,15 @@ export default function CaptureScreen() {
           setIsBottomSheetOpen(false);
         }}
       >
-        <View className="flex-1 bg-canvas px-6 pt-5">
+        <View
+          style={{
+            paddingTop:
+              Platform.OS === "android"
+                ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0, 44) + 12
+                : 20,
+          }}
+          className="flex-1 bg-canvas px-6"
+        >
           {/* Header */}
           <View className="mb-4 flex-row items-center justify-between">
             {isCreatingNewInSheet ? (
@@ -2153,6 +2239,47 @@ export default function CaptureScreen() {
                 showsVerticalScrollIndicator={false}
                 className="flex-1"
               >
+                {/* Auto-create chapter by date option */}
+                <Pressable
+                  onPress={() => {
+                    triggerHaptic("selection");
+                    setSelectedMemoryId("");
+                    setIsBottomSheetOpen(false);
+                  }}
+                  className={`mb-2.5 flex-row items-center justify-between rounded-2xl border p-4 ${
+                    !selectedMemoryId
+                      ? "border-ochre bg-ochre-soft"
+                      : "border-stone-line bg-surface"
+                  }`}
+                >
+                  <View className="flex-1 pr-3">
+                    <View className="flex-row items-center">
+                      <Calendar size={15} color={ArchiveColors.ochre} />
+                      <Text className="ml-2 font-serif text-base font-semibold text-ink">
+                        New Chapter · {todayDateTitle}
+                      </Text>
+                    </View>
+                    <Text className="mt-0.5 font-sans text-xs text-ochre">
+                      Automatically creates a new chapter dated today
+                    </Text>
+                  </View>
+                  <View
+                    className={`h-6 w-6 items-center justify-center rounded-full border ${
+                      !selectedMemoryId
+                        ? "border-ochre bg-ochre"
+                        : "border-stone-line bg-canvas"
+                    }`}
+                  >
+                    {!selectedMemoryId ? (
+                      <Check
+                        size={13}
+                        color={ArchiveColors.cream}
+                        strokeWidth={3}
+                      />
+                    ) : null}
+                  </View>
+                </Pressable>
+
                 {isLoadingNodes && nodes.length === 0 ? (
                   <View className="pt-1">
                     <ChapterItemSkeleton />

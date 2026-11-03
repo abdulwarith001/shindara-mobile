@@ -11,6 +11,7 @@ import * as LocalAuthentication from "expo-local-authentication";
 import * as SecureStore from "expo-secure-store";
 import { useRouter } from "expo-router";
 import {
+  ChevronLeft,
   ChevronRight,
   Download,
   Fingerprint,
@@ -103,7 +104,9 @@ export default function SettingsScreen() {
       if (!hasHardware || !isEnrolled) {
         Alert.alert(
           "Biometrics Unavailable",
-          "Biometric authentication (Face ID or device passcode) is not set up on this device."
+          Platform.OS === "ios"
+            ? "Biometric authentication (Face ID or device passcode) is not set up on this device."
+            : "Biometric authentication (Fingerprint or device passcode) is not set up on this device."
         );
         return;
       }
@@ -125,7 +128,9 @@ export default function SettingsScreen() {
     } catch (err: any) {
       Alert.alert(
         "Authentication Error",
-        err?.message || "Could not authenticate with Face ID."
+        Platform.OS === "ios"
+          ? err?.message || "Could not authenticate with Face ID."
+          : err?.message || "Could not authenticate with Biometrics."
       );
     }
   };
@@ -174,8 +179,8 @@ export default function SettingsScreen() {
   const handleExportArchive = () => {
     if (isViewer) {
       Alert.alert(
-        "Co-Parent Access Required",
-        "Exporting the complete digital heirloom vault is reserved for co-parents and the archive creator."
+        "Collaborator Access Required",
+        "Exporting the complete digital heirloom vault is reserved for collaborators and the archive creator."
       );
       return;
     }
@@ -191,23 +196,36 @@ export default function SettingsScreen() {
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 42, height: 42 }}>
-          <Host style={{ width: 42, height: 42 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 42, height: 42 }}>
+              <SwiftUIButton
+                label="Back"
+                systemImage="chevron.left"
+                onPress={() => {
+                  triggerHaptic("light");
+                  router.back();
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={() => {
                 triggerHaptic("light");
                 router.back();
               }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <Text className="font-serif text-xl text-ink font-semibold">
@@ -242,7 +260,7 @@ export default function SettingsScreen() {
                 </View>
                 <View className="flex-1">
                   <Text className="font-serif text-[15px] font-semibold text-ink">
-                    Require Face ID
+                    {Platform.OS === "ios" ? "Require Face ID" : "Require Biometrics"}
                   </Text>
                   <Text className="font-sans text-xs text-ink-secondary mt-0.5">
                     Locks vault automatically after inactivity

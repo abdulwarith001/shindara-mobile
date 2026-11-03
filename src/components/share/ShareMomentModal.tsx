@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { captureRef } from "react-native-view-shot";
+import * as Sharing from "expo-sharing";
 import { Sparkles, X } from "lucide-react-native";
 import { ArchiveColors } from "../../constants/theme";
 import { MomentItem } from "../../data/types";
@@ -97,17 +98,33 @@ export function ShareMomentModal({
 
       // 2. Open native share sheet with BOTH image and story caption/link
       triggerHaptic("success");
-      await Share.share(
-        {
-          url: uri,
-          message: message,
-          title: `Share ${childName}’s Keepsake`,
-        },
-        {
-          dialogTitle: `Share ${childName}’s Keepsake`,
-          subject: `${childName} - Keepsake Moment`,
+      if (Platform.OS === "ios") {
+        await Share.share(
+          {
+            url: uri,
+            message: message,
+            title: `Share ${childName}’s Keepsake`,
+          },
+          {
+            dialogTitle: `Share ${childName}’s Keepsake`,
+            subject: `${childName} - Keepsake Moment`,
+          }
+        );
+      } else {
+        const isAvailable = await Sharing.isAvailableAsync();
+        if (isAvailable) {
+          await Sharing.shareAsync(uri, {
+            mimeType: "image/png",
+            dialogTitle: `Share ${childName}’s Keepsake`,
+            UTI: "public.png",
+          });
+        } else {
+          await Share.share({
+            message: message,
+            title: `Share ${childName}’s Keepsake`,
+          });
         }
-      );
+      }
     } catch (err: any) {
       if (err?.message?.includes?.("dismiss") || err?.message?.includes?.("cancel")) {
         return;

@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Keyboard,
+  Platform,
   Pressable,
   Text,
   TextInput,
@@ -17,7 +18,15 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { MenuView, MenuAction } from "@expo/ui/community/menu";
-import { Filter, MoreVertical, Search, X } from "lucide-react-native";
+import {
+  BookOpen,
+  ChevronLeft,
+  Filter,
+  LayoutGrid,
+  MoreVertical,
+  Search,
+  X,
+} from "lucide-react-native";
 import { ArchiveColors } from "../../constants/theme";
 import { triggerHaptic } from "../ui";
 
@@ -73,73 +82,116 @@ export function ChapterHeader({
     >
       {!isSearchActive ? (
         <View className="flex-row items-center justify-between">
-          {/* Native Back Button */}
+          {/* Back Button (iOS Native SwiftUIButton / Android Circular Button) */}
           <View style={{ width: 42, height: 42 }}>
-            <Host style={{ width: 42, height: 42 }}>
-              <SwiftUIButton
-                label="Back"
-                systemImage="chevron.left"
+            {Platform.OS === "ios" ? (
+              <Host style={{ width: 42, height: 42 }}>
+                <SwiftUIButton
+                  label="Back"
+                  systemImage="chevron.left"
+                  onPress={() => {
+                    triggerHaptic("light");
+                    onBack();
+                  }}
+                  modifiers={[
+                    buttonStyle("glass"),
+                    buttonBorderShape("circle"),
+                    controlSize("regular"),
+                    labelStyle("iconOnly"),
+                    tint(ArchiveColors.ink),
+                  ]}
+                />
+              </Host>
+            ) : (
+              <TouchableOpacity
                 onPress={() => {
                   triggerHaptic("light");
                   onBack();
                 }}
-                modifiers={[
-                  buttonStyle("glass"),
-                  buttonBorderShape("circle"),
-                  controlSize("regular"),
-                  labelStyle("iconOnly"),
-                  tint(ArchiveColors.ink),
-                ]}
-              />
-            </Host>
+                activeOpacity={0.7}
+                className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+              >
+                <ChevronLeft size={20} color={ArchiveColors.ink} />
+              </TouchableOpacity>
+            )}
           </View>
 
           {/* Actions: View Toggle + Search Button + 3-Dots Menu */}
           <View className="flex-row items-center gap-2">
             {/* Single Icon View Toggle: Grid when in Novel, Book when in Grid */}
             <View style={{ width: 42, height: 42 }}>
-              <Host style={{ width: 42, height: 42 }}>
-                <SwiftUIButton
-                  label={
-                    viewMode === "novel" ? "Switch to Grid" : "Switch to Novel"
-                  }
-                  systemImage={
-                    viewMode === "novel" ? "square.grid.2x2" : "book.pages"
-                  }
+              {Platform.OS === "ios" ? (
+                <Host style={{ width: 42, height: 42 }}>
+                  <SwiftUIButton
+                    label={
+                      viewMode === "novel" ? "Switch to Grid" : "Switch to Novel"
+                    }
+                    systemImage={
+                      viewMode === "novel" ? "square.grid.2x2" : "book.pages"
+                    }
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      onToggleViewMode();
+                    }}
+                    modifiers={[
+                      buttonStyle("glass"),
+                      buttonBorderShape("circle"),
+                      controlSize("regular"),
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                </Host>
+              ) : (
+                <TouchableOpacity
                   onPress={() => {
                     triggerHaptic("selection");
                     onToggleViewMode();
                   }}
-                  modifiers={[
-                    buttonStyle("glass"),
-                    buttonBorderShape("circle"),
-                    controlSize("regular"),
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              </Host>
+                  activeOpacity={0.7}
+                  className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                >
+                  {viewMode === "novel" ? (
+                    <LayoutGrid size={18} color={ArchiveColors.ink} />
+                  ) : (
+                    <BookOpen size={18} color={ArchiveColors.ink} />
+                  )}
+                </TouchableOpacity>
+              )}
             </View>
 
             {/* Dedicated Search Button */}
             <View style={{ width: 42, height: 42 }}>
-              <Host style={{ width: 42, height: 42 }}>
-                <SwiftUIButton
-                  label="Search"
-                  systemImage="magnifyingglass"
+              {Platform.OS === "ios" ? (
+                <Host style={{ width: 42, height: 42 }}>
+                  <SwiftUIButton
+                    label="Search"
+                    systemImage="magnifyingglass"
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setIsSearchActive(true);
+                    }}
+                    modifiers={[
+                      buttonStyle("glass"),
+                      buttonBorderShape("circle"),
+                      controlSize("regular"),
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                </Host>
+              ) : (
+                <TouchableOpacity
                   onPress={() => {
                     triggerHaptic("light");
                     setIsSearchActive(true);
                   }}
-                  modifiers={[
-                    buttonStyle("glass"),
-                    buttonBorderShape("circle"),
-                    controlSize("regular"),
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              </Host>
+                  activeOpacity={0.7}
+                  className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                >
+                  <Search size={18} color={ArchiveColors.ink} />
+                </TouchableOpacity>
+              )}
             </View>
 
             {/* Chapter Actions 3-Dots Button */}

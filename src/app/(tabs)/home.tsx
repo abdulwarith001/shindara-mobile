@@ -13,9 +13,11 @@ import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import {
   Calendar,
+  Check,
   ChevronDown,
   ChevronRight,
   Film,
+  Layers,
   Link2,
   MapPin,
   Pause,
@@ -29,17 +31,21 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
   Text,
   TextInput,
+  TouchableOpacity,
   View,
 } from "react-native";
 import Animated, { Easing, FadeIn, FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDispatch, useSelector } from "react-redux";
 import { AppButton, MemoryCardSkeleton, triggerHaptic } from "../../components/ui";
+import { ChildSwitcherModal } from "../../components/ChildSwitcherModal";
+import { MergeChaptersModal } from "../../components/memory";
 import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
 import { ChildProfile, MemoryNode } from "../../data/types";
 import { useGetChildrenQuery } from "../../slices/childApiSlice";
@@ -391,6 +397,11 @@ export default function HomeScreen() {
   const [hasMoreState, setHasMoreState] = useState<boolean | null>(null);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isChildSwitcherOpen, setIsChildSwitcherOpen] = useState(false);
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
+  const [mergeToast, setMergeToast] = useState<string | null>(null);
+  const isReadOnly =
+    child?.userAccessRole === "viewer" || child?.isReadOnly === true;
 
   const {
     data: memoriesData,
@@ -522,7 +533,7 @@ export default function HomeScreen() {
       })),
       {
         id: "manage_children",
-        title: "Manage Children",
+        title: "Manage Keepsakes",
         image: "slider.horizontal.3" as MenuAction["image"],
       },
     ];
@@ -547,7 +558,7 @@ export default function HomeScreen() {
     }
   };
 
-  const childName = child?.firstName || "Child";
+  const childName = child?.firstName || "Keepsake";
 
   return (
     <View className="flex-1 bg-canvas">
@@ -558,41 +569,110 @@ export default function HomeScreen() {
       >
         {!isSearchActive ? (
           <View className="flex-row items-center justify-between">
-            {/* Native Liquid Glass Child Dropdown Trigger */}
-            <MenuView
-              title="Switch Child"
-              actions={menuActions}
-              onPressAction={handleMenuAction}
-            >
-              <View className="flex-row items-center gap-1.5 active:opacity-70 py-1">
+            {/* Keepsake Dropdown Trigger (Native iOS MenuView / Android Custom Switcher) */}
+            {Platform.OS === "ios" ? (
+              <MenuView
+                title="Switch Keepsake"
+                actions={menuActions}
+                onPressAction={handleMenuAction}
+              >
+                <View className="flex-row items-center gap-1.5 active:opacity-70 py-1">
+                  <Text className="font-serif text-[30px] tracking-tight text-ink">
+                    {childName}
+                  </Text>
+                  <View className="h-6 w-6 items-center justify-center rounded-full bg-sand/70">
+                    <ChevronDown size={14} color={ArchiveColors.ink} />
+                  </View>
+                </View>
+              </MenuView>
+            ) : (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("selection");
+                  setIsChildSwitcherOpen(true);
+                }}
+                activeOpacity={0.7}
+                className="flex-row items-center gap-1.5 py-1"
+              >
                 <Text className="font-serif text-[30px] tracking-tight text-ink">
                   {childName}
                 </Text>
                 <View className="h-6 w-6 items-center justify-center rounded-full bg-sand/70">
                   <ChevronDown size={14} color={ArchiveColors.ink} />
                 </View>
-              </View>
-            </MenuView>
+              </TouchableOpacity>
+            )}
 
-            {/* Right Header: Liquid Glass Search Button */}
-            <View style={{ width: 42, height: 42 }}>
-              <Host style={{ width: 42, height: 42 }}>
-                <SwiftUIButton
-                  label="Search"
-                  systemImage="magnifyingglass"
-                  onPress={() => {
-                    triggerHaptic("light");
-                    setIsSearchActive(true);
-                  }}
-                  modifiers={[
-                    buttonStyle("glass"),
-                    buttonBorderShape("circle"),
-                    controlSize("regular"),
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              </Host>
+            {/* Right Actions: Merge Chapters & Search */}
+            <View className="flex-row items-center gap-2">
+              {allNodes.length >= 2 && !isReadOnly && (
+                <View style={{ width: 42, height: 42 }}>
+                  {Platform.OS === "ios" ? (
+                    <Host style={{ width: 42, height: 42 }}>
+                      <SwiftUIButton
+                        label="Merge Chapters"
+                        systemImage="square.3.layers.3d"
+                        onPress={() => {
+                          triggerHaptic("medium");
+                          setIsMergeModalOpen(true);
+                        }}
+                        modifiers={[
+                          buttonStyle("glass"),
+                          buttonBorderShape("circle"),
+                          controlSize("regular"),
+                          labelStyle("iconOnly"),
+                          tint(ArchiveColors.ochre),
+                        ]}
+                      />
+                    </Host>
+                  ) : (
+                    <TouchableOpacity
+                      onPress={() => {
+                        triggerHaptic("medium");
+                        setIsMergeModalOpen(true);
+                      }}
+                      activeOpacity={0.7}
+                      className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                    >
+                      <Layers size={18} color={ArchiveColors.ochre} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+
+              {/* Search Button */}
+              <View style={{ width: 42, height: 42 }}>
+                {Platform.OS === "ios" ? (
+                  <Host style={{ width: 42, height: 42 }}>
+                    <SwiftUIButton
+                      label="Search"
+                      systemImage="magnifyingglass"
+                      onPress={() => {
+                        triggerHaptic("light");
+                        setIsSearchActive(true);
+                      }}
+                      modifiers={[
+                        buttonStyle("glass"),
+                        buttonBorderShape("circle"),
+                        controlSize("regular"),
+                        labelStyle("iconOnly"),
+                        tint(ArchiveColors.ink),
+                      ]}
+                    />
+                  </Host>
+                ) : (
+                  <TouchableOpacity
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setIsSearchActive(true);
+                    }}
+                    activeOpacity={0.7}
+                    className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                  >
+                    <Search size={18} color={ArchiveColors.ink} />
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
           </View>
         ) : (
@@ -624,26 +704,40 @@ export default function HomeScreen() {
               )}
             </View>
 
-            {/* Native iOS Liquid Glass Close Button */}
+            {/* Close Button */}
             <View style={{ width: 42, height: 42 }}>
-              <Host style={{ width: 42, height: 42 }}>
-                <SwiftUIButton
-                  label="Close"
-                  systemImage="xmark"
+              {Platform.OS === "ios" ? (
+                <Host style={{ width: 42, height: 42 }}>
+                  <SwiftUIButton
+                    label="Close"
+                    systemImage="xmark"
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setIsSearchActive(false);
+                      setSearchQuery("");
+                    }}
+                    modifiers={[
+                      buttonStyle("glass"),
+                      buttonBorderShape("circle"),
+                      controlSize("regular"),
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                </Host>
+              ) : (
+                <TouchableOpacity
                   onPress={() => {
                     triggerHaptic("light");
                     setIsSearchActive(false);
                     setSearchQuery("");
                   }}
-                  modifiers={[
-                    buttonStyle("glass"),
-                    buttonBorderShape("circle"),
-                    controlSize("regular"),
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              </Host>
+                  activeOpacity={0.7}
+                  className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                >
+                  <X size={18} color={ArchiveColors.ink} />
+                </TouchableOpacity>
+              )}
             </View>
           </Animated.View>
         )}
@@ -702,14 +796,14 @@ export default function HomeScreen() {
                 style={{ width: 190, height: 190 }}
               />
               <Text className="mt-4 font-serif text-2xl text-ink text-center">
-                No Child Archive Yet
+                No Keepsakes Yet
               </Text>
               <Text className="mt-2 font-sans text-sm text-ink-secondary text-center leading-5 max-w-[280px]">
-                Create your child’s heirloom archive to begin chronicling chapters, milestones, and voice notes.
+                Create a keepsake for your child, partner, friend, or yourself to begin chronicling chapters, milestones, and voice notes.
               </Text>
               <View className="mt-6 w-full max-w-[220px]">
                 <AppButton
-                  label="Add Child Archive"
+                  label="Create a Keepsake"
                   shiny
                   onPress={() => router.push("/children")}
                 />
@@ -759,6 +853,58 @@ export default function HomeScreen() {
           )
         }
       />
+
+      {/* Android Custom Child Switcher Dropdown Modal */}
+      {Platform.OS !== "ios" && (
+        <ChildSwitcherModal
+          visible={isChildSwitcherOpen}
+          onClose={() => setIsChildSwitcherOpen(false)}
+          children={children}
+          activeChild={child || null}
+          onSelectChild={(selectedChild) => {
+            setIsChildSwitcherOpen(false);
+            if (selectedChild._id !== child?._id) {
+              dispatch(setActiveChild(selectedChild));
+              router.push("/switch-success");
+            }
+          }}
+          onManageChildren={() => router.push("/children")}
+        />
+      )}
+
+      {/* Multi-Chapter Merge Modal */}
+      <MergeChaptersModal
+        visible={isMergeModalOpen}
+        onClose={() => setIsMergeModalOpen(false)}
+        chapters={allNodes}
+        onMergedSuccess={(merged) => {
+          setMergeToast(`Chapters merged into "${merged.title}"`);
+          setTimeout(() => setMergeToast(null), 3500);
+          handleRefresh();
+        }}
+      />
+
+      {/* Floating Success Toast */}
+      {mergeToast ? (
+        <Animated.View
+          entering={FadeInDown.duration(280)}
+          style={{
+            position: "absolute",
+            top: insets.top + 64,
+            left: 20,
+            right: 20,
+            zIndex: 9999,
+          }}
+          className="flex-row items-center justify-center rounded-2xl border border-ochre/40 bg-surface px-4 py-3 shadow-lg"
+        >
+          <View className="mr-2.5 h-6 w-6 items-center justify-center rounded-full bg-ochre">
+            <Check size={13} color={ArchiveColors.cream} strokeWidth={3} />
+          </View>
+          <Text className="font-serif text-sm font-semibold text-ink">
+            {mergeToast}
+          </Text>
+        </Animated.View>
+      ) : null}
     </View>
   );
 }

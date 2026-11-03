@@ -13,6 +13,7 @@ import { Redirect, useRouter } from "expo-router";
 import {
   BookOpen,
   Check,
+  ChevronLeft,
   Eye,
   EyeOff,
   Feather,
@@ -31,6 +32,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TouchableOpacity,
   View,
 } from "react-native";
 import Animated, {
@@ -55,7 +57,7 @@ import {
   triggerHaptic,
 } from "../components/ui";
 import { ArchiveAssets, ArchiveColors } from "../constants/theme";
-import { ChildGender, getChildPronouns } from "../data/types";
+import { ChildGender, getChildPronouns, RelationshipType } from "../data/types";
 import {
   useCreateSessionMutation,
   useRegisterMutation,
@@ -64,7 +66,7 @@ import { useCreateChildMutation } from "../slices/childApiSlice";
 import { setActiveChild } from "../slices/globalAuthSlice";
 import { RootState } from "../store/store";
 
-type OnboardingStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+type OnboardingStep = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 type ArchivistRole = "dad" | "mom";
 type AuthMode = "signup" | "signin";
 
@@ -112,15 +114,12 @@ function GoogleLogoIcon() {
  * Animated progress pill dot that smoothly morphs width and color with spring physics.
  */
 function AnimatedStepDot({
-  stepIndex,
-  currentStep,
+  isActive,
+  isCompleted,
 }: {
-  stepIndex: OnboardingStep;
-  currentStep: OnboardingStep;
+  isActive: boolean;
+  isCompleted: boolean;
 }) {
-  const isActive = stepIndex === currentStep;
-  const isCompleted = stepIndex < currentStep;
-
   const width = useSharedValue(isActive ? 22 : 6.5);
   const opacity = useSharedValue(isActive ? 1 : isCompleted ? 0.55 : 0.28);
 
@@ -171,15 +170,25 @@ function OnboardingScreen() {
 
 
   const [step, setStep] = useState<OnboardingStep>(1);
-  const [childName, setChildName] = useState("Shindara");
+  const [relationshipType, setRelationshipType] = useState<RelationshipType>("child");
+  const [childName, setChildName] = useState("");
   const [childGender, setChildGender] = useState<ChildGender>("girl");
   const [selectedRole, setSelectedRole] = useState<ArchivistRole>("dad");
   const [parentName, setParentName] = useState("");
+  const [parentNameError, setParentNameError] = useState("");
 
   const pronouns = useMemo(
     () => getChildPronouns(childGender),
     [childGender]
   );
+
+  // Active step sequence: Step 6 (Role / Dad-Mom selection) only applies to Child keepsakes
+  const activeSteps: OnboardingStep[] = useMemo(() => {
+    if (relationshipType === "child") {
+      return [1, 2, 3, 4, 5, 6, 7, 8];
+    }
+    return [1, 2, 3, 4, 5, 7, 8];
+  }, [relationshipType]);
 
   // Auth Step State
   const [authMode, setAuthMode] = useState<AuthMode>("signup");
@@ -223,10 +232,22 @@ function OnboardingScreen() {
     [step]
   );
 
-  const displayName = childName.trim() || "Shindara";
+  const displayName =
+    childName.trim() ||
+    (relationshipType === "partner"
+      ? "your partner"
+      : relationshipType === "friend"
+      ? "your friend"
+      : relationshipType === "self"
+      ? "yourself"
+      : "your child");
+
   const roleLabel = selectedRole === "dad" ? "Father" : "Mother";
   const roleShortLabel = selectedRole === "dad" ? "Dad" : "Mom";
-  const displayParentName = parentName.trim() || roleShortLabel;
+  const displayParentName =
+    relationshipType === "self"
+      ? childName.trim() || "Archivist"
+      : parentName.trim() || (relationshipType === "child" ? roleShortLabel : "Archivist");
 
   const liveAgeLabel = useMemo(
     () =>
@@ -241,21 +262,41 @@ function OnboardingScreen() {
   const goBack = () => {
     if (step > 1) {
       triggerHaptic("light");
-      // If user jumped directly from Step 1 "Sign in" to Step 7, return to Step 1
-      if (step === 7 && authMode === "signin") {
+      // If user jumped directly from Step 1 "Sign in" to Step 8, return to Step 1
+      if (step === 8 && authMode === "signin") {
         setAuthMode("signup");
         transitionToStep(1);
         return;
       }
-      transitionToStep((step - 1) as OnboardingStep);
+      const currentIndex = activeSteps.indexOf(step);
+      if (currentIndex > 0) {
+        transitionToStep(activeSteps[currentIndex - 1]);
+      } else {
+        transitionToStep((step - 1) as OnboardingStep);
+      }
     }
   };
 
   const completeOnboardingAndEnterArchive = useCallback(async () => {
     const trimmedEmail = email.trim();
     const trimmedPassword = password.trim();
+    const trimmedParentName = parentName.trim();
 
     let hasError = false;
+
+    // Validate Name for partner and friend keepsakes
+    if (
+      authMode === "signup" &&
+      (relationshipType === "partner" || relationshipType === "friend")
+    ) {
+      if (!trimmedParentName) {
+        setParentNameError("Please enter your name");
+        hasError = true;
+      } else {
+        setParentNameError("");
+      }
+    }
+
     if (!trimmedEmail) {
       setEmailError("Email address is required");
       hasError = true;
@@ -284,16 +325,49 @@ function OnboardingScreen() {
     try {
       if (authMode === "signup") {
         // 1. Register User on Backend
+        const userRoleLabel =
+          relationshipType === "child"
+            ? roleLabel
+            : relationshipType === "partner"
+            ? "Partner"
+            : relationshipType === "friend"
+            ? "Friend"
+            : "Archivist";
+
+        const registrationName =
+          relationshipType === "self"
+            ? childName.trim() || "Archivist"
+            : trimmedParentName || (relationshipType === "child" ? roleShortLabel : "Archivist");
+
         await register({
-          name: displayParentName,
+          name: registrationName,
           email: trimmedEmail,
           password: trimmedPassword,
-          roleLabel,
+          roleLabel: userRoleLabel,
         }).unwrap();
 
-        // 2. Create Initial Child Archive on Backend
+        // 2. Create Initial Archive on Backend
+        const defaultFirstName =
+          relationshipType === "partner"
+            ? "Partner"
+            : relationshipType === "friend"
+            ? "Friend"
+            : relationshipType === "self"
+            ? "Myself"
+            : "Child";
+
+        const volumeTitle =
+          relationshipType === "partner"
+            ? "The Story of Us"
+            : relationshipType === "friend"
+            ? `Chronicles of ${displayName}`
+            : relationshipType === "self"
+            ? "My Life Chapters"
+            : `The Volume of ${displayName}’s Life`;
+
         const newChild = await createChild({
-          firstName: childName.trim() || "Child",
+          firstName: childName.trim() || defaultFirstName,
+          relationshipType,
           gender: childGender,
           birthDate: {
             year: birthDate.year,
@@ -303,6 +377,7 @@ function OnboardingScreen() {
               Date.UTC(birthDate.year, birthDate.monthIndex, birthDate.day)
             ).toISOString(),
           },
+          coverVolumeTitle: volumeTitle,
         }).unwrap();
 
         dispatch(setActiveChild(newChild));
@@ -351,6 +426,7 @@ function OnboardingScreen() {
     email,
     password,
     register,
+    relationshipType,
     roleLabel,
     router,
   ]);
@@ -411,36 +487,57 @@ function OnboardingScreen() {
         ]}
         className="flex-row items-center justify-between px-5 py-2"
       >
-        {/* 100% Native iOS Liquid Glass Button from SwiftUI */}
+        {/* Back Button (iOS Liquid Glass / Android Circular Button) */}
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <Button
-              label="Back"
-              systemImage="chevron.left"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 44, height: 44 }}>
+              <Button
+                label="Back"
+                systemImage="chevron.left"
+                onPress={goBack}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={goBack}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Progress Dots Capsule */}
         <View className="relative flex-row items-center overflow-hidden rounded-full px-3.5 py-2 shadow-sm">
-          <BlurView
-            intensity={90}
-            tint="systemMaterial"
-            style={StyleSheet.absoluteFill}
-          />
-          <GlassView
-            glassEffectStyle="regular"
-            colorScheme="light"
-            style={StyleSheet.absoluteFill}
-          />
+          {Platform.OS === "ios" ? (
+            <>
+              <BlurView
+                intensity={90}
+                tint="systemMaterial"
+                style={StyleSheet.absoluteFill}
+              />
+              <GlassView
+                glassEffectStyle="regular"
+                colorScheme="light"
+                style={StyleSheet.absoluteFill}
+              />
+            </>
+          ) : (
+            <View
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: "rgba(235, 230, 222, 0.9)" },
+              ]}
+            />
+          )}
           <View
             pointerEvents="none"
             style={[
@@ -451,9 +548,18 @@ function OnboardingScreen() {
               },
             ]}
           />
-          {([1, 2, 3, 4, 5, 6, 7] as const).map((s) => (
-            <AnimatedStepDot key={s} stepIndex={s} currentStep={step} />
-          ))}
+          {activeSteps.map((s, index) => {
+            const currentIndex = activeSteps.indexOf(step);
+            const isActive = s === step;
+            const isCompleted = index < currentIndex;
+            return (
+              <AnimatedStepDot
+                key={s}
+                isActive={isActive}
+                isCompleted={isCompleted}
+              />
+            );
+          })}
         </View>
 
         <View className="w-11" />
@@ -505,9 +611,9 @@ function OnboardingScreen() {
                 </Text>
 
                 <Text className="mt-3.5 text-center font-sans text-[15px] leading-[22px] text-ink-secondary px-3">
-                  The simplest way to preserve your daughter’s
-                  childhood—connecting her voice, outings, and milestones for
-                  twenty years from now.
+                  The simplest way to preserve life’s most precious
+                  moments—connecting authentic voices, shared adventures, and
+                  milestones for decades from now.
                 </Text>
               </Animated.View>
 
@@ -529,13 +635,13 @@ function OnboardingScreen() {
 
                 <View className="mt-4 flex-row items-center justify-center">
                   <Text className="font-sans text-sm text-ink-secondary">
-                    Already have a family archive?{" "}
+                    Already have an archive?{" "}
                   </Text>
                   <Pressable
                     onPress={() => {
                       triggerHaptic("selection");
                       setAuthMode("signin");
-                      transitionToStep(7);
+                      transitionToStep(8);
                     }}
                   >
                     <Text className="font-sans-bold text-sm text-ochre">
@@ -546,7 +652,7 @@ function OnboardingScreen() {
 
                 <View className="mt-2.5 flex-row items-center justify-center">
                   <Text className="font-sans text-xs text-ink-muted">
-                    Invited to a child’s archive?{" "}
+                    Invited to a keepsake?{" "}
                   </Text>
                   <Pressable
                     onPress={() => {
@@ -564,163 +670,11 @@ function OnboardingScreen() {
           ) : null}
 
           {/* =============================================================== */}
-          {/* STEP 2: CHILD'S NAME (DEDICATED SCREEN)                         */}
+          {/* STEP 2: WHO ARE YOU PRESERVING MEMORIES FOR?                   */}
           {/* =============================================================== */}
           {step === 2 ? (
             <Animated.View
               key="step-2"
-              entering={stepEntering}
-              exiting={stepExiting}
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  paddingTop: topHeaderOffset + 10,
-                  paddingBottom: bottomSafePadding,
-                },
-              ]}
-              className="justify-between px-6"
-            >
-              <View>
-                {/* Warm Editorial Emblem */}
-                <Animated.View
-                  entering={FadeInDown.delay(60)
-                    .duration(440)
-                    .easing(LUXURY_EASING)}
-                  className="mb-4 items-center"
-                >
-                  <View className="h-14 w-14 items-center justify-center rounded-full border border-stone-line bg-ochre-soft">
-                    <Sparkles size={24} color={ArchiveColors.ochre} />
-                  </View>
-                </Animated.View>
-
-                {/* Headline & Subtitle */}
-                <Animated.View
-                  entering={FadeInDown.delay(120)
-                    .duration(440)
-                    .easing(LUXURY_EASING)}
-                >
-                  <Text className="text-center font-serif text-[28px] leading-[36px] text-ink mb-2.5">
-                    What is your little{"\n"}one’s name?
-                  </Text>
-                  <Text className="text-center font-sans text-sm leading-[21px] text-ink-secondary px-3 mb-7">
-                    This archive will carry {pronouns.possessive} name across every chapter, voice
-                    note, and milestone.
-                  </Text>
-                </Animated.View>
-
-                {/* Reusable AppInput Component */}
-                <Animated.View
-                  entering={FadeInDown.delay(180)
-                    .duration(440)
-                    .easing(LUXURY_EASING)}
-                >
-                  <AppInput
-                    label="FIRST NAME OR NICKNAME"
-                    inputStyle="editorial"
-                    value={childName}
-                    onChangeText={setChildName}
-                    placeholder="e.g., Shindara"
-                    autoCapitalize="words"
-                    returnKeyType="done"
-                    containerClassName="mb-3.5"
-                  />
-                </Animated.View>
-
-                {/* Child Gender Selector */}
-                <Animated.View
-                  entering={FadeInDown.delay(210)
-                    .duration(440)
-                    .easing(LUXURY_EASING)}
-                  className="mb-5 flex-row"
-                >
-                  <Pressable
-                    onPress={() => {
-                      triggerHaptic("selection");
-                      setChildGender("girl");
-                    }}
-                    className={`flex-1 mr-2 flex-row items-center justify-center rounded-2xl border py-3 px-3 active:opacity-85 ${
-                      childGender === "girl"
-                        ? "border-ochre bg-ochre-soft"
-                        : "border-stone-line bg-surface"
-                    }`}
-                  >
-                    <Text
-                      className={`font-sans-bold text-xs ${
-                        childGender === "girl" ? "text-ochre" : "text-ink-secondary"
-                      }`}
-                    >
-                      Daughter (She / Her)
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      triggerHaptic("selection");
-                      setChildGender("boy");
-                    }}
-                    className={`flex-1 flex-row items-center justify-center rounded-2xl border py-3 px-3 active:opacity-85 ${
-                      childGender === "boy"
-                        ? "border-ochre bg-ochre-soft"
-                        : "border-stone-line bg-surface"
-                    }`}
-                  >
-                    <Text
-                      className={`font-sans-bold text-xs ${
-                        childGender === "boy" ? "text-ochre" : "text-ink-secondary"
-                      }`}
-                    >
-                      Son (He / Him)
-                    </Text>
-                  </Pressable>
-                </Animated.View>
-
-                {/* Live Heirloom Book Crest Preview Card */}
-                <Animated.View
-                  entering={FadeInDown.delay(240)
-                    .duration(460)
-                    .easing(LUXURY_EASING)}
-                  className="items-center rounded-3xl border border-stone-line bg-ochre-soft px-5 py-5"
-                >
-                  <View className="mb-2 flex-row items-center">
-                    <BookOpen size={13} color={ArchiveColors.ochre} />
-                    <Text className="ml-1.5 font-mono-medium text-[10px] uppercase tracking-[1.8px] text-ochre">
-                      VOLUME I · PERSONAL ARCHIVE
-                    </Text>
-                  </View>
-
-                  <Text className="text-center font-serif text-[22px] text-ink">
-                    The Story of{" "}
-                    <Text className="font-serif-italic text-ochre">
-                      {displayName}
-                    </Text>
-                  </Text>
-
-                  <Text className="mt-1.5 text-center font-sans text-xs text-ink-secondary">
-                    A private twenty-year childhood keepsake
-                  </Text>
-                </Animated.View>
-              </View>
-
-              <Animated.View
-                entering={FadeInDown.delay(300)
-                  .duration(440)
-                  .easing(LUXURY_EASING)}
-              >
-                <AppButton
-                  label="Continue"
-                  shiny
-                  disabled={!childName.trim()}
-                  onPress={() => transitionToStep(3)}
-                />
-              </Animated.View>
-            </Animated.View>
-          ) : null}
-
-          {/* =============================================================== */}
-          {/* STEP 3: WHO IS DOCUMENTING IT? (2 OPTIONS + INVITE FOOTNOTE)    */}
-          {/* =============================================================== */}
-          {step === 3 ? (
-            <Animated.View
-              key="step-3"
               entering={stepEntering}
               exiting={stepExiting}
               style={[
@@ -742,129 +696,303 @@ function OnboardingScreen() {
                     .easing(LUXURY_EASING)}
                 >
                   <Text className="text-center font-serif text-[28px] leading-[36px] text-ink mb-2.5">
-                    Who is preserving{"\n"}
+                    Who are you preserving{"\n"}
                     <Text className="font-serif-italic text-ochre">
-                      {displayName}’s
+                      memories
                     </Text>{" "}
-                    story?
+                    for?
                   </Text>
-                  <Text className="text-center font-sans text-sm leading-[21px] text-ink-secondary px-2 mb-7">
-                    Every memory and voice clip records whose heart and
-                    perspective it was captured through.
+                  <Text className="text-center font-sans text-sm leading-[21px] text-ink-secondary px-2 mb-6">
+                    Choose who this life archive will celebrate. We’ll tailor every chapter, date, and milestone just for them.
                   </Text>
                 </Animated.View>
 
-                {[
-                  {
-                    id: "dad" as const,
-                    badge: "FATHER’S PERSPECTIVE",
-                    title: `I’m ${pronouns.possessive} Father`,
-                    subtitle: `Told through Dad’s eyes — weekend outings, quiet talks, and the pride of watching ${pronouns.object} grow.`,
-                    icon: User,
-                  },
-                  {
-                    id: "mom" as const,
-                    badge: "MOTHER’S PERSPECTIVE",
-                    title: `I’m ${pronouns.possessive} Mother`,
-                    subtitle:
-                      "Told through Mom’s eyes — everyday magic, tender routines, and the little things only Mom notices.",
-                    icon: Heart,
-                  },
-                ].map((option, idx) => {
-                  const IconComponent = option.icon;
-                  const isSelected = selectedRole === option.id;
+                <View className="flex-row flex-wrap justify-between gap-y-3.5 mb-2">
+                  {[
+                    {
+                      type: "child" as const,
+                      badge: "CHILDHOOD",
+                      title: "My Child",
+                      subtitle:
+                        "Milestones, growing voice, and letters to hand over.",
+                      icon: Sparkles,
+                    },
+                    {
+                      type: "partner" as const,
+                      badge: "LOVE STORY",
+                      title: "My Partner",
+                      subtitle:
+                        "Anniversary trips, inside jokes, and cherished moments.",
+                      icon: Heart,
+                    },
+                    {
+                      type: "friend" as const,
+                      badge: "DEEP BONDS",
+                      title: "Close Friend",
+                      subtitle:
+                        "Shared adventures, laughs, and sacred memories.",
+                      icon: Users,
+                    },
+                    {
+                      type: "self" as const,
+                      badge: "PERSONAL",
+                      title: "Myself",
+                      subtitle:
+                        "Life lessons, reflections, and unfolding chapters.",
+                      icon: Feather,
+                    },
+                  ].map((option, idx) => {
+                    const IconComponent = option.icon;
+                    const isSelected = relationshipType === option.type;
 
-                  return (
-                    <Animated.View
-                      key={option.id}
-                      entering={FadeInDown.delay(140 + idx * 75)
-                        .duration(450)
-                        .easing(LUXURY_EASING)}
-                    >
-                      <Pressable
-                        onPress={() => {
-                          triggerHaptic("selection");
-                          setSelectedRole(option.id);
-                        }}
-                        className={`mb-4 rounded-3xl border bg-surface p-5 shadow-sm active:opacity-90 ${
-                          isSelected ? "border-ochre" : "border-stone-line"
-                        }`}
+                    return (
+                      <Animated.View
+                        key={option.type}
+                        style={{ width: "48.2%" }}
+                        entering={FadeInDown.delay(100 + idx * 50)
+                          .duration(420)
+                          .easing(LUXURY_EASING)}
                       >
-                        <View className="flex-row items-start">
-                          <View
-                            className={`mr-4 h-12 w-12 items-center justify-center rounded-2xl ${
-                              isSelected ? "bg-ochre-soft" : "bg-sand"
-                            }`}
-                          >
-                            <IconComponent
-                              size={21}
-                              color={
-                                isSelected
-                                  ? ArchiveColors.ochre
-                                  : ArchiveColors.inkSecondary
-                              }
-                            />
-                          </View>
+                        <Pressable
+                          onPress={() => {
+                            triggerHaptic("selection");
+                            setRelationshipType(option.type);
+                          }}
+                          className={`h-[180px] justify-between rounded-3xl border bg-surface p-4 shadow-sm active:opacity-90 ${
+                            isSelected
+                              ? "border-ochre bg-ochre-soft/40"
+                              : "border-stone-line"
+                          }`}
+                        >
+                          <View>
+                            {/* Top Row: Emblem & Checkmark */}
+                            <View className="flex-row items-center justify-between mb-2.5">
+                              <View
+                                className={`h-11 w-11 items-center justify-center rounded-2xl ${
+                                  isSelected ? "bg-ochre-soft" : "bg-sand"
+                                }`}
+                              >
+                                <IconComponent
+                                  size={20}
+                                  color={
+                                    isSelected
+                                      ? ArchiveColors.ochre
+                                      : ArchiveColors.inkSecondary
+                                  }
+                                />
+                              </View>
 
-                          <View className="flex-1 pr-2">
-                            <Text className="font-mono-medium text-[10px] uppercase tracking-[1.4px] text-ochre mb-1">
+                              <View
+                                className={`h-5 w-5 items-center justify-center rounded-full border ${
+                                  isSelected
+                                    ? "border-ochre bg-ochre"
+                                    : "border-stone-line bg-canvas"
+                                }`}
+                              >
+                                {isSelected ? (
+                                  <Check
+                                    size={11}
+                                    color={ArchiveColors.cream}
+                                    strokeWidth={3}
+                                  />
+                                ) : null}
+                              </View>
+                            </View>
+
+                            {/* Badge */}
+                            <Text className="font-mono-medium text-[8.5px] uppercase tracking-[1.3px] text-ochre mb-0.5">
                               {option.badge}
                             </Text>
-                            <Text className="font-serif text-xl text-ink">
+
+                            {/* Title */}
+                            <Text className="font-serif text-[17px] leading-[22px] text-ink font-semibold">
                               {option.title}
                             </Text>
-                            <Text className="mt-1.5 font-sans text-xs leading-[18px] text-ink-secondary">
-                              {option.subtitle}
-                            </Text>
                           </View>
 
-                          <View
-                            className={`mt-1 h-6 w-6 items-center justify-center rounded-full border ${
-                              isSelected
-                                ? "border-ochre bg-ochre"
-                                : "border-stone-line bg-canvas"
-                            }`}
+                          {/* Subtitle */}
+                          <Text
+                            numberOfLines={2}
+                            className="font-sans text-[11px] leading-[15px] text-ink-secondary"
                           >
-                            {isSelected ? (
-                              <Check
-                                size={13}
-                                color={ArchiveColors.cream}
-                                strokeWidth={3}
-                              />
-                            ) : null}
-                          </View>
-                        </View>
-                      </Pressable>
-                    </Animated.View>
-                  );
-                })}
-
-                {/* Footnote about inviting the other parent later */}
-                <Animated.View
-                  entering={FadeInDown.delay(300)
-                    .duration(450)
-                    .easing(LUXURY_EASING)}
-                  className="mt-1 flex-row items-center rounded-2xl border border-stone-line bg-ochre-soft px-4 py-3.5"
-                >
-                  <View className="mr-3 h-9 w-9 items-center justify-center rounded-full bg-surface">
-                    <Users size={16} color={ArchiveColors.ochre} />
-                  </View>
-                  <Text className="flex-1 font-sans text-xs leading-[18px] text-ink-secondary">
-                    <Text className="font-sans-semibold text-ink">
-                      Building this together?{" "}
-                    </Text>
-                    You can invite{" "}
-                    {selectedRole === "dad"
-                      ? `${pronouns.possessive} Mother`
-                      : `${pronouns.possessive} Father`}{" "}
-                    anytime inside the app so both perspectives live in one
-                    shared archive.
-                  </Text>
-                </Animated.View>
+                            {option.subtitle}
+                          </Text>
+                        </Pressable>
+                      </Animated.View>
+                    );
+                  })}
+                </View>
               </ScrollView>
 
               <Animated.View
-                entering={FadeInDown.delay(350)
+                entering={FadeInDown.delay(360)
+                  .duration(440)
+                  .easing(LUXURY_EASING)}
+              >
+                <AppButton
+                  label="Continue"
+                  shiny
+                  onPress={() => transitionToStep(3)}
+                />
+              </Animated.View>
+            </Animated.View>
+          ) : null}
+
+          {/* =============================================================== */}
+          {/* STEP 3: IDENTITY & PRONOUNS                                     */}
+          {/* =============================================================== */}
+          {step === 3 ? (
+            <Animated.View
+              key="step-3"
+              entering={stepEntering}
+              exiting={stepExiting}
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  paddingTop: topHeaderOffset + 10,
+                  paddingBottom: bottomSafePadding,
+                },
+              ]}
+              className="justify-between px-6"
+            >
+              <View>
+                {/* Emblem */}
+                <Animated.View
+                  entering={FadeInDown.delay(60)
+                    .duration(440)
+                    .easing(LUXURY_EASING)}
+                  className="mb-4 items-center"
+                >
+                  <View className="h-14 w-14 items-center justify-center rounded-full border border-stone-line bg-ochre-soft">
+                    {relationshipType === "partner" ? (
+                      <Heart size={24} color={ArchiveColors.ochre} />
+                    ) : relationshipType === "friend" ? (
+                      <Users size={24} color={ArchiveColors.ochre} />
+                    ) : relationshipType === "self" ? (
+                      <Feather size={24} color={ArchiveColors.ochre} />
+                    ) : (
+                      <Sparkles size={24} color={ArchiveColors.ochre} />
+                    )}
+                  </View>
+                </Animated.View>
+
+                {/* Headline & Subtitle */}
+                <Animated.View
+                  entering={FadeInDown.delay(120)
+                    .duration(440)
+                    .easing(LUXURY_EASING)}
+                >
+                  <Text className="text-center font-serif text-[28px] leading-[36px] text-ink mb-2.5">
+                    {relationshipType === "child"
+                      ? "Is your child a\ngirl or a boy?"
+                      : relationshipType === "partner"
+                      ? "Who is your\ncherished partner?"
+                      : relationshipType === "friend"
+                      ? "Tell us about\nyour friend"
+                      : "How should we\naddress you?"}
+                  </Text>
+                  <Text className="text-center font-sans text-sm leading-[21px] text-ink-secondary px-3 mb-7">
+                    {relationshipType === "child"
+                      ? "We’ll tailor every milestone, celebration, and story prompt to them."
+                      : relationshipType === "partner"
+                      ? "We’ll customize your chapter stories, inside jokes, and memory prompts."
+                      : "We’ll personalize the pronouns across your stories and keepsake pages."}
+                  </Text>
+                </Animated.View>
+
+                {/* Gender / Pronoun Options */}
+                <Animated.View
+                  entering={FadeInDown.delay(180)
+                    .duration(440)
+                    .easing(LUXURY_EASING)}
+                  className="gap-3 mb-6"
+                >
+                  <Pressable
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setChildGender("girl");
+                    }}
+                    className={`flex-row items-center justify-between rounded-2xl border px-5 py-4 active:opacity-90 ${
+                      childGender === "girl"
+                        ? "border-ochre bg-ochre-soft/50"
+                        : "border-stone-line bg-surface"
+                    }`}
+                  >
+                    <View className="flex-row items-center gap-3">
+                      <View className="h-10 w-10 items-center justify-center rounded-xl bg-sand">
+                        <Heart size={18} color="#C5934B" />
+                      </View>
+                      <View>
+                        <Text className="font-serif text-base font-semibold text-ink">
+                          {relationshipType === "child"
+                            ? "Daughter"
+                            : relationshipType === "partner"
+                            ? "Girlfriend / Wife"
+                            : "Female"}
+                        </Text>
+                        <Text className="font-sans text-xs text-ink-secondary">
+                          She / Her
+                        </Text>
+                      </View>
+                    </View>
+                    <View
+                      className={`h-5 w-5 items-center justify-center rounded-full border ${
+                        childGender === "girl"
+                          ? "border-ochre bg-ochre"
+                          : "border-stone-line bg-canvas"
+                      }`}
+                    >
+                      {childGender === "girl" && (
+                        <Check size={11} color={ArchiveColors.cream} strokeWidth={3} />
+                      )}
+                    </View>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setChildGender("boy");
+                    }}
+                    className={`flex-row items-center justify-between rounded-2xl border px-5 py-4 active:opacity-90 ${
+                      childGender === "boy"
+                        ? "border-ochre bg-ochre-soft/50"
+                        : "border-stone-line bg-surface"
+                    }`}
+                  >
+                    <View className="flex-row items-center gap-3">
+                      <View className="h-10 w-10 items-center justify-center rounded-xl bg-sand">
+                        <User size={18} color="#C5934B" />
+                      </View>
+                      <View>
+                        <Text className="font-serif text-base font-semibold text-ink">
+                          {relationshipType === "child"
+                            ? "Son"
+                            : relationshipType === "partner"
+                            ? "Boyfriend / Husband"
+                            : "Male"}
+                        </Text>
+                        <Text className="font-sans text-xs text-ink-secondary">
+                          He / Him
+                        </Text>
+                      </View>
+                    </View>
+                    <View
+                      className={`h-5 w-5 items-center justify-center rounded-full border ${
+                        childGender === "boy"
+                          ? "border-ochre bg-ochre"
+                          : "border-stone-line bg-canvas"
+                      }`}
+                    >
+                      {childGender === "boy" && (
+                        <Check size={11} color={ArchiveColors.cream} strokeWidth={3} />
+                      )}
+                    </View>
+                  </Pressable>
+                </Animated.View>
+              </View>
+
+              <Animated.View
+                entering={FadeInDown.delay(260)
                   .duration(440)
                   .easing(LUXURY_EASING)}
               >
@@ -878,7 +1006,7 @@ function OnboardingScreen() {
           ) : null}
 
           {/* =============================================================== */}
-          {/* STEP 4: PARENT'S NAME ("WHAT SHOULD WE CALL YOU?")              */}
+          {/* STEP 4: FIRST NAME                                              */}
           {/* =============================================================== */}
           {step === 4 ? (
             <Animated.View
@@ -895,15 +1023,15 @@ function OnboardingScreen() {
               className="justify-between px-6"
             >
               <View>
-                {/* Warm Circular Avatar Badge (Matching Reference Screenshot 1) */}
+                {/* Emblem */}
                 <Animated.View
                   entering={FadeInDown.delay(60)
                     .duration(440)
                     .easing(LUXURY_EASING)}
                   className="mb-4 items-center"
                 >
-                  <View className="h-16 w-16 items-center justify-center rounded-full border border-stone-line bg-ochre-soft">
-                    <User size={28} color={ArchiveColors.ochre} />
+                  <View className="h-14 w-14 items-center justify-center rounded-full border border-stone-line bg-ochre-soft">
+                    <Sparkles size={24} color={ArchiveColors.ochre} />
                   </View>
                 </Animated.View>
 
@@ -914,61 +1042,89 @@ function OnboardingScreen() {
                     .easing(LUXURY_EASING)}
                 >
                   <Text className="text-center font-serif text-[28px] leading-[36px] text-ink mb-2.5">
-                    What should we{"\n"}call you?
+                    {relationshipType === "child"
+                      ? "What is your little\none’s name?"
+                      : relationshipType === "partner"
+                      ? "What is your\npartner’s name?"
+                      : relationshipType === "friend"
+                      ? "What is your\nfriend’s name?"
+                      : "What is your\nname?"}
                   </Text>
                   <Text className="text-center font-sans text-sm leading-[21px] text-ink-secondary px-3 mb-7">
-                    We’d love to make your experience and every story you write
-                    for {displayName} feel personal.
+                    {relationshipType === "self"
+                      ? "This volume will chronicle your personal reflections, stories, and milestones."
+                      : `This archive will carry ${pronouns.possessive} name across every chapter, story, and keepsake.`}
                   </Text>
                 </Animated.View>
 
-                {/* Same Rounded Heirloom Card AppInput as Step 2 */}
                 <Animated.View
                   entering={FadeInDown.delay(180)
                     .duration(440)
                     .easing(LUXURY_EASING)}
                 >
                   <AppInput
-                    label={`YOUR NAME OR NICKNAME (${roleLabel.toUpperCase()})`}
+                    label="FIRST NAME OR NICKNAME"
                     inputStyle="editorial"
-                    value={parentName}
-                    onChangeText={setParentName}
+                    value={childName}
+                    onChangeText={setChildName}
                     placeholder={
-                      selectedRole === "dad"
-                        ? "e.g., Emmanuel or Baba"
-                        : "e.g., Adesuwa or Mama"
+                      relationshipType === "partner"
+                        ? "e.g., Maya or Sofia"
+                        : relationshipType === "friend"
+                        ? "e.g., Alex or Jordan"
+                        : "e.g., Shindara"
                     }
                     autoCapitalize="words"
                     returnKeyType="done"
-                    containerClassName="mb-5"
+                    containerClassName="mb-3.5"
                   />
                 </Animated.View>
 
-                {/* Live Story Byline Preview Card */}
+                {/* Live Volume Preview Card */}
                 <Animated.View
                   entering={FadeInDown.delay(240)
                     .duration(460)
                     .easing(LUXURY_EASING)}
-                  className="items-center rounded-3xl border border-stone-line bg-ochre-soft px-5 py-4"
+                  className="items-center rounded-3xl border border-stone-line bg-ochre-soft px-5 py-5"
                 >
-                  <View className="mb-1.5 flex-row items-center">
-                    <Feather size={13} color={ArchiveColors.ochre} />
-                    <Text className="ml-1.5 font-mono-medium text-[10px] uppercase tracking-[1.6px] text-ochre">
-                      MEMORY BYLINE PREVIEW
+                  <View className="mb-2 flex-row items-center">
+                    <BookOpen size={13} color={ArchiveColors.ochre} />
+                    <Text className="ml-1.5 font-mono-medium text-[10px] uppercase tracking-[1.8px] text-ochre">
+                      VOLUME I · HEIRLOOM ARCHIVE
                     </Text>
                   </View>
 
-                  <Text className="text-center font-serif text-lg text-ink">
-                    Captured by{" "}
-                    <Text className="font-serif-italic text-ochre">
-                      {displayParentName}
-                    </Text>{" "}
-                    · {roleLabel}
+                  <Text className="text-center font-serif text-[22px] text-ink">
+                    {relationshipType === "partner" ? (
+                      <>
+                        The Story of{" "}
+                        <Text className="font-serif-italic text-ochre">Us</Text>
+                      </>
+                    ) : relationshipType === "self" ? (
+                      <>
+                        The Life Chapters of{" "}
+                        <Text className="font-serif-italic text-ochre">
+                          {displayName}
+                        </Text>
+                      </>
+                    ) : (
+                      <>
+                        The Story of{" "}
+                        <Text className="font-serif-italic text-ochre">
+                          {displayName}
+                        </Text>
+                      </>
+                    )}
                   </Text>
 
-                  <Text className="mt-1 text-center font-sans text-xs text-ink-secondary">
-                    Stamped on your notes, voice recordings, and letters to{" "}
-                    {displayName}
+                  <Text className="mt-1.5 text-center font-sans text-xs text-ink-secondary">
+                    {relationshipType === "partner"
+                      ? "A private lifelong love story and memories"
+                      : relationshipType === "friend"
+                      ? "A sacred chronicle of shared adventures and friendship"
+                      : relationshipType === "self"
+                      ? "A permanent personal vault of memories"
+                      : "A private twenty-year childhood keepsake"}
                   </Text>
                 </Animated.View>
               </View>
@@ -981,6 +1137,7 @@ function OnboardingScreen() {
                 <AppButton
                   label="Continue"
                   shiny
+                  disabled={!childName.trim()}
                   onPress={() => transitionToStep(5)}
                 />
               </Animated.View>
@@ -988,7 +1145,7 @@ function OnboardingScreen() {
           ) : null}
 
           {/* =============================================================== */}
-          {/* STEP 5: INTERACTIVE CALENDAR PICKER                             */}
+          {/* STEP 5: SPECIAL DATE / BIRTH DATE                               */}
           {/* =============================================================== */}
           {step === 5 ? (
             <Animated.View
@@ -1011,15 +1168,20 @@ function OnboardingScreen() {
                     .easing(LUXURY_EASING)}
                 >
                   <Text className="text-center font-serif text-[28px] leading-[36px] text-ink mb-2">
-                    When was {displayName} born?
+                    {relationshipType === "partner"
+                      ? `When is ${displayName}’s birthday or your anniversary?`
+                      : relationshipType === "self"
+                      ? "When is your birthday?"
+                      : `When was ${displayName} born?`}
                   </Text>
                   <Text className="text-center font-sans text-sm text-ink-secondary mb-5">
-                    We use {pronouns.possessive} birth date to stamp every memory with {pronouns.possessive} exact
-                    age.
+                    {relationshipType === "partner"
+                      ? "We use this date to anchor your anniversary countdowns and journey milestones."
+                      : `We use this date to stamp every memory with ${relationshipType === "self" ? "your" : pronouns.possessive} exact age.`}
                   </Text>
                 </Animated.View>
 
-                {/* Reusable DateCalendarPicker Component */}
+                {/* DateCalendarPicker */}
                 <Animated.View
                   entering={FadeInDown.delay(150)
                     .duration(460)
@@ -1029,7 +1191,7 @@ function OnboardingScreen() {
                     value={birthDate}
                     onChange={setBirthDate}
                     showAgeBanner
-                    bannerPrefix="Born"
+                    bannerPrefix={relationshipType === "partner" ? "Story Date" : "Born"}
                   />
                 </Animated.View>
               </View>
@@ -1040,20 +1202,166 @@ function OnboardingScreen() {
                   .easing(LUXURY_EASING)}
               >
                 <AppButton
-                  label="Confirm Birth Date"
+                  label="Confirm Date"
                   shiny
-                  onPress={() => transitionToStep(6)}
+                  onPress={() => {
+                    if (relationshipType === "child") {
+                      transitionToStep(6);
+                    } else {
+                      transitionToStep(7);
+                    }
+                  }}
                 />
               </Animated.View>
             </Animated.View>
           ) : null}
 
           {/* =============================================================== */}
-          {/* STEP 6: MERGED CONNECTED MEMORIES & 20-YEAR PERMANENCE          */}
+          {/* STEP 6: YOUR ROLE & IDENTITY (CHILD KEEPSAKES ONLY)              */}
           {/* =============================================================== */}
-          {step === 6 ? (
+          {step === 6 && relationshipType === "child" ? (
             <Animated.View
               key="step-6"
+              entering={stepEntering}
+              exiting={stepExiting}
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  paddingTop: topHeaderOffset + 10,
+                  paddingBottom: bottomSafePadding,
+                },
+              ]}
+              className="justify-between px-6"
+            >
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={{ paddingBottom: 16 }}
+              >
+                <Animated.View
+                  entering={FadeInDown.delay(70)
+                    .duration(440)
+                    .easing(LUXURY_EASING)}
+                >
+                  <Text className="text-center font-serif text-[28px] leading-[36px] text-ink mb-2.5">
+                    {`Who is preserving\n${displayName}’s story?`}
+                  </Text>
+                  <Text className="text-center font-sans text-sm leading-[21px] text-ink-secondary px-2 mb-6">
+                    Every memory and voice clip records whose perspective it was captured through.
+                  </Text>
+                </Animated.View>
+
+                {[
+                  {
+                    id: "dad" as const,
+                    badge: "FATHER’S PERSPECTIVE",
+                    title: `I’m ${pronouns.possessive} Father`,
+                    subtitle: `Told through Dad’s eyes — weekend outings, quiet talks, and the pride of watching ${pronouns.object} grow.`,
+                    icon: User,
+                  },
+                  {
+                    id: "mom" as const,
+                    badge: "MOTHER’S PERSPECTIVE",
+                    title: `I’m ${pronouns.possessive} Mother`,
+                    subtitle:
+                      "Told through Mom’s eyes — everyday magic, tender routines, and the little things only Mom notices.",
+                    icon: Heart,
+                  },
+                ].map((option) => {
+                  const IconComponent = option.icon;
+                  const isSelected = selectedRole === option.id;
+
+                  return (
+                    <Pressable
+                      key={option.id}
+                      onPress={() => {
+                        triggerHaptic("selection");
+                        setSelectedRole(option.id);
+                      }}
+                      className={`mb-3.5 rounded-3xl border bg-surface p-5 shadow-sm active:opacity-90 ${
+                        isSelected ? "border-ochre bg-ochre-soft/30" : "border-stone-line"
+                      }`}
+                    >
+                      <View className="flex-row items-start">
+                        <View
+                          className={`mr-3.5 h-12 w-12 items-center justify-center rounded-2xl ${
+                            isSelected ? "bg-ochre-soft" : "bg-sand"
+                          }`}
+                        >
+                          <IconComponent
+                            size={21}
+                            color={
+                              isSelected
+                                ? ArchiveColors.ochre
+                                : ArchiveColors.inkSecondary
+                            }
+                          />
+                        </View>
+
+                        <View className="flex-1 pr-2">
+                          <Text className="font-mono-medium text-[10px] uppercase tracking-[1.4px] text-ochre mb-0.5">
+                            {option.badge}
+                          </Text>
+                          <Text className="font-serif text-lg text-ink font-semibold">
+                            {option.title}
+                          </Text>
+                          <Text className="mt-1 font-sans text-xs leading-[17px] text-ink-secondary">
+                            {option.subtitle}
+                          </Text>
+                        </View>
+
+                        <View
+                          className={`mt-1 h-5 w-5 items-center justify-center rounded-full border ${
+                            isSelected
+                              ? "border-ochre bg-ochre"
+                              : "border-stone-line bg-canvas"
+                          }`}
+                        >
+                          {isSelected ? (
+                            <Check
+                              size={11}
+                              color={ArchiveColors.cream}
+                              strokeWidth={3}
+                            />
+                          ) : null}
+                        </View>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+
+                <View className="mt-2 flex-row items-center rounded-2xl border border-stone-line bg-ochre-soft px-4 py-3.5">
+                  <View className="mr-3 h-8 w-8 items-center justify-center rounded-full bg-surface">
+                    <Users size={15} color={ArchiveColors.ochre} />
+                  </View>
+                  <Text className="flex-1 font-sans text-xs leading-[18px] text-ink-secondary">
+                    <Text className="font-sans-semibold text-ink">
+                      Building together?{" "}
+                    </Text>
+                    You can invite collaborators anytime so both perspectives live in one shared archive.
+                  </Text>
+                </View>
+              </ScrollView>
+
+              <Animated.View
+                entering={FadeInDown.delay(350)
+                  .duration(440)
+                  .easing(LUXURY_EASING)}
+              >
+                <AppButton
+                  label="Continue"
+                  shiny
+                  onPress={() => transitionToStep(7)}
+                />
+              </Animated.View>
+            </Animated.View>
+          ) : null}
+
+          {/* =============================================================== */}
+          {/* STEP 7: PERMANENCE & KEEPSAKE PILLARS                           */}
+          {/* =============================================================== */}
+          {step === 7 ? (
+            <Animated.View
+              key="step-7"
               entering={stepEntering}
               exiting={stepExiting}
               style={[
@@ -1091,17 +1399,45 @@ function OnboardingScreen() {
                   className="items-center"
                 >
                   <Text className="text-center font-serif text-[26px] leading-[32px] text-ink">
-                    Connected for{" "}
-                    <Text className="font-serif-italic text-ochre">
-                      20+ Years
-                    </Text>
+                    {relationshipType === "partner" ? (
+                      <>
+                        The Story of Us ·{" "}
+                        <Text className="font-serif-italic text-ochre">
+                          For Life
+                        </Text>
+                      </>
+                    ) : relationshipType === "friend" ? (
+                      <>
+                        Friendship Chronicles ·{" "}
+                        <Text className="font-serif-italic text-ochre">
+                          Lasting Bond
+                        </Text>
+                      </>
+                    ) : relationshipType === "self" ? (
+                      <>
+                        My Life Chapters ·{" "}
+                        <Text className="font-serif-italic text-ochre">
+                          Personal Vault
+                        </Text>
+                      </>
+                    ) : (
+                      <>
+                        Connected for{" "}
+                        <Text className="font-serif-italic text-ochre">
+                          20+ Years
+                        </Text>
+                      </>
+                    )}
                   </Text>
 
                   <Text className="mt-1.5 text-center font-sans text-xs leading-[19px] text-ink-secondary px-2">
-                    When {displayName} explores a family outing years from now,{" "}
-                    {pronouns.subject} won’t just see isolated photos—{pronouns.subject}’ll hear {pronouns.possessive} voice
-                    {" "}calling {pronouns.possessive} first strawberry ice cream “pink cold clouds”
-                    right inside that day’s story.
+                    {relationshipType === "partner"
+                      ? `When you and ${displayName} explore this archive years from now, you’ll relive trips, hear intimate voice notes, and remember the quiet moments that defined your story.`
+                      : relationshipType === "friend"
+                      ? `Celebrate every inside joke, concert, road trip, and milestone in a lasting archive that never gets lost in chat threads.`
+                      : relationshipType === "self"
+                      ? `A private, sacred vault of your reflections, photos, and voice notes—stamped by date and age.`
+                      : `When ${displayName} explores a family outing years from now, ${pronouns.subject} won’t just see isolated photos—${pronouns.subject}’ll hear ${pronouns.possessive} voice calling ${pronouns.possessive} first strawberry ice cream “pink cold clouds” right inside that day’s story.`}
                   </Text>
                 </Animated.View>
 
@@ -1109,7 +1445,7 @@ function OnboardingScreen() {
                 <View className="mt-4">
                   {[
                     {
-                      title: "Exact Age on Every Moment",
+                      title: "Exact Date & Age on Every Moment",
                       body: `Automatically stamped down to the day (${liveAgeLabel} today).`,
                     },
                     {
@@ -1154,11 +1490,11 @@ function OnboardingScreen() {
                   .easing(LUXURY_EASING)}
               >
                 <AppButton
-                  label="Continue"
+                  label="Continue to Account"
                   shiny
                   onPress={() => {
                     setAuthMode("signup");
-                    transitionToStep(7);
+                    transitionToStep(8);
                   }}
                 />
               </Animated.View>
@@ -1166,11 +1502,11 @@ function OnboardingScreen() {
           ) : null}
 
           {/* =============================================================== */}
-          {/* STEP 7: "ONE LAST STEP" AUTH SCREEN (MATCHING SCREENSHOT 2)     */}
+          {/* STEP 8: "ONE LAST STEP" AUTH SCREEN (MATCHING SCREENSHOT 2)     */}
           {/* =============================================================== */}
-          {step === 7 ? (
+          {step === 8 ? (
             <Animated.View
-              key="step-7"
+              key="step-8"
               entering={stepEntering}
               exiting={stepExiting}
               style={[
@@ -1222,6 +1558,44 @@ function OnboardingScreen() {
                       .duration(440)
                       .easing(LUXURY_EASING)}
                   >
+                    {/* Name Input for Non-Self Keepsakes */}
+                    {authMode === "signup" && relationshipType !== "self" ? (
+                      <AppInput
+                        label={
+                          relationshipType === "partner" || relationshipType === "friend"
+                            ? "YOUR FULL NAME"
+                            : "YOUR FULL NAME (OPTIONAL)"
+                        }
+                        value={parentName}
+                        onChangeText={(val) => {
+                          setParentName(val);
+                          if (parentNameError) setParentNameError("");
+                        }}
+                        placeholder={
+                          relationshipType === "partner" || relationshipType === "friend"
+                            ? "e.g., Emmanuel or Alex"
+                            : selectedRole === "dad"
+                            ? "e.g., Emmanuel (Dad)"
+                            : "e.g., Sofia (Mom)"
+                        }
+                        autoCapitalize="words"
+                        autoCorrect={false}
+                        errorText={parentNameError}
+                        containerClassName="mb-3.5"
+                      />
+                    ) : null}
+
+                    {/* Personal archive confirmation badge for Myself */}
+                    {authMode === "signup" && relationshipType === "self" && childName.trim() ? (
+                      <View className="mb-3.5 flex-row items-center rounded-2xl border border-stone-line bg-ochre-soft px-4 py-3">
+                        <Feather size={14} color={ArchiveColors.ochre} />
+                        <Text className="ml-2.5 flex-1 font-sans text-xs text-ink-secondary">
+                          Creating personal keepsake for{" "}
+                          <Text className="font-sans-bold text-ink">{childName.trim()}</Text>
+                        </Text>
+                      </View>
+                    ) : null}
+
                     <AppInput
                       label="EMAIL ADDRESS"
                       value={email}

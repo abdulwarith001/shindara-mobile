@@ -7,7 +7,7 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { KeyRound } from "lucide-react-native";
+import { ChevronLeft, KeyRound } from "lucide-react-native";
 import React, { useState } from "react";
 import {
   Alert,
@@ -15,6 +15,7 @@ import {
   Platform,
   ScrollView,
   Text,
+  TouchableOpacity,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -71,7 +72,7 @@ export default function JoinArchiveScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
       className="flex-1 bg-canvas"
     >
       {/* 100% Native iOS Liquid Glass Header Bar (Borderless) */}
@@ -80,23 +81,36 @@ export default function JoinArchiveScreen() {
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 44, height: 44 }}>
+              <SwiftUIButton
+                label="Back"
+                systemImage="chevron.left"
+                onPress={() => {
+                  triggerHaptic("light");
+                  router.back();
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={() => {
                 triggerHaptic("light");
                 router.back();
               }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <Text className="font-serif text-lg font-semibold text-ink">
@@ -143,8 +157,7 @@ export default function JoinArchiveScreen() {
             </View>
 
             <Text className="mt-3 font-sans text-xs text-ink-secondary border-t border-sand-border pt-2.5">
-              Accepting an invitation will link the child directly to your existing
-              archives. You will be able to switch between them instantly.
+              Accepting an invitation will link the keepsake directly to your account. You will be able to switch between them instantly.
             </Text>
           </View>
         ) : null}
@@ -169,7 +182,7 @@ export default function JoinArchiveScreen() {
 
         <View className="rounded-2xl border border-dashed border-sand-border bg-surface/50 p-4">
           <Text className="font-sans text-xs text-ink-secondary leading-5">
-            Invitation codes are provided by the child’s primary parent. Entering the code will securely retrieve the child’s archive invitation.
+            Invitation codes are provided by the keepsake’s primary archivist. Entering the code will securely retrieve the keepsake invitation.
           </Text>
         </View>
       </ScrollView>

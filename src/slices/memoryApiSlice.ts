@@ -10,6 +10,13 @@ export interface CreateMemoryRequest {
   isFavorite?: boolean;
 }
 
+export interface MergeMemoriesRequest {
+  sourceMemoryIds: string[];
+  targetMemoryId: string;
+  mergedTitle?: string;
+  mergedDescription?: string;
+}
+
 export interface CreateMomentRequest {
   memoryId: string;
   kind: MomentKind;
@@ -162,6 +169,16 @@ export const memoryApiSlice = apiSlice.injectEndpoints({
       invalidatesTags: [{ type: "Memory", id: "LIST" }],
     }),
 
+    mergeMemories: builder.mutation<MemoryNode, MergeMemoriesRequest>({
+      query: (body) => ({
+        url: "/memory/merge",
+        method: "POST",
+        body,
+      }),
+      transformResponse: (res: { data: MemoryNode }) => res.data,
+      invalidatesTags: [{ type: "Memory", id: "LIST" }],
+    }),
+
     updateMoment: builder.mutation<
       MomentItem,
       {
@@ -217,5 +234,6 @@ export const {
   useUpdateMomentMutation,
   useDeleteMemoryMutation,
   useDeleteMomentMutation,
+  useMergeMemoriesMutation,
 } = memoryApiSlice;
 

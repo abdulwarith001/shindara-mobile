@@ -1,3 +1,4 @@
+import * as FileSystem from "expo-file-system/legacy";
 import {
   CloudinarySignatureResponse,
   ConfirmR2UploadResponse,
@@ -148,6 +149,37 @@ export async function uploadImageToCloudinary({
 }
 
 /**
+ * Safely resolves an Android content:// URI to a local file:// cache path
+ * so that FileSystem operations and binary streaming execute flawlessly across devices.
+ */
+export async function ensureLocalFileUri(
+  uri: string,
+  suggestedExtension = "tmp"
+): Promise<{ localUri: string; cleanup: () => Promise<void> }> {
+  if (!uri.startsWith("content://")) {
+    return { localUri: uri, cleanup: async () => {} };
+  }
+
+  const cacheDir = FileSystem.cacheDirectory || "";
+  const tempPath = `${cacheDir}upload_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${suggestedExtension}`;
+  await FileSystem.copyAsync({
+    from: uri,
+    to: tempPath,
+  });
+
+  return {
+    localUri: tempPath,
+    cleanup: async () => {
+      try {
+        await FileSystem.deleteAsync(tempPath, { idempotent: true });
+      } catch {
+        // Silently ignore cleanup errors
+      }
+    },
+  };
+}
+
+/**
  * High-speed direct client-to-R2 binary PUT upload for heavy media (4K videos, audio notes, HEIC).
  * Streams directly to Cloudflare R2's global edge.
  */
@@ -160,23 +192,24 @@ export async function uploadBinaryToR2({
   presignedData: R2PresignedUrlResponse;
   mimeType: string;
 }): Promise<void> {
-  const fileResponse = await fetch(fileUri);
-  const fileBlob = await fileResponse.blob();
+  const { localUri, cleanup } = await ensureLocalFileUri(fileUri, "bin");
+  try {
+    const result = await FileSystem.uploadAsync(presignedData.uploadUrl, localUri, {
+      httpMethod: "PUT",
+      uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+      headers: {
+        "Content-Type": mimeType,
+        ...presignedData.headers,
+      },
+    });
 
-  const uploadResponse = await fetch(presignedData.uploadUrl, {
-    method: "PUT",
-    headers: {
-      "Content-Type": mimeType,
-      ...presignedData.headers,
-    },
-    body: fileBlob,
-  });
-
-  if (!uploadResponse.ok) {
-    const errorText = await uploadResponse.text();
-    throw new Error(
-      `Cloudflare R2 direct PUT upload failed with status ${uploadResponse.status}: ${errorText}`
-    );
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(
+        `Cloudflare R2 direct PUT upload failed with status ${result.status}: ${result.body}`
+      );
+    }
+  } finally {
+    await cleanup();
   }
 }
 
@@ -200,9 +233,24 @@ export async function uploadAudioToR2({
 }): Promise<ConfirmR2UploadResponse> {
   validateAudioLimit(durationSeconds, undefined, limits);
 
-  const fileResponse = await fetch(fileUri);
-  const blob = await fileResponse.blob();
-  const sizeBytes = blob.size;
+  let sizeBytes: number | undefined;
+  try {
+    const fileInfo = await FileSystem.getInfoAsync(fileUri);
+    if (fileInfo.exists && typeof fileInfo.size === "number") {
+      sizeBytes = fileInfo.size;
+    }
+  } catch {
+    // Fallback
+  }
+  if (!sizeBytes) {
+    try {
+      const fileResponse = await fetch(fileUri);
+      const blob = await fileResponse.blob();
+      sizeBytes = blob.size;
+    } catch {
+      sizeBytes = 256 * 1024;
+    }
+  }
 
   validateAudioLimit(durationSeconds, sizeBytes, limits);
 
@@ -261,9 +309,23 @@ export async function uploadVideoToR2({
 
   let finalSize = sizeBytes;
   if (!finalSize) {
-    const fileResponse = await fetch(fileUri);
-    const blob = await fileResponse.blob();
-    finalSize = blob.size;
+    try {
+      const fileInfo = await FileSystem.getInfoAsync(fileUri);
+      if (fileInfo.exists && typeof fileInfo.size === "number") {
+        finalSize = fileInfo.size;
+      }
+    } catch {
+      // Fallback
+    }
+  }
+  if (!finalSize) {
+    try {
+      const fileResponse = await fetch(fileUri);
+      const blob = await fileResponse.blob();
+      finalSize = blob.size;
+    } catch {
+      finalSize = 1024 * 1024; // Safe default estimate
+    }
   }
 
   validateVideoLimit(durationSeconds, finalSize, limits);
@@ -316,37 +378,65 @@ export async function uploadPhotoToR2({
   confirmR2Upload: (req: { fileKey: string }) => Promise<any>;
   limits?: MediaLimitsConfig;
 }): Promise<ConfirmR2UploadResponse> {
-  let finalSize = sizeBytes;
-  if (!finalSize) {
-    const fileResponse = await fetch(fileUri);
-    const blob = await fileResponse.blob();
-    finalSize = blob.size;
+  const ext = mimeType.includes("png")
+    ? "png"
+    : mimeType.includes("webp")
+    ? "webp"
+    : mimeType.includes("heic")
+    ? "heic"
+    : "jpg";
+
+  const { localUri, cleanup } = await ensureLocalFileUri(fileUri, ext);
+
+  try {
+    let finalSize = sizeBytes;
+    if (!finalSize) {
+      try {
+        const fileInfo = await FileSystem.getInfoAsync(localUri);
+        if (fileInfo.exists && typeof fileInfo.size === "number") {
+          finalSize = fileInfo.size;
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    if (!finalSize) {
+      try {
+        const fileResponse = await fetch(localUri);
+        const blob = await fileResponse.blob();
+        finalSize = blob.size;
+      } catch {
+        finalSize = 1024 * 1024; // Safe default estimate
+      }
+    }
+
+    validatePhotoLimit(finalSize, limits);
+
+    const resolvedName = fileName || `photo_${Date.now()}.${ext}`;
+
+    const presignResult = await getR2PresignedUrl({
+      filename: resolvedName,
+      mimeType,
+      sizeBytes: finalSize,
+      category: "photos",
+      childId,
+    });
+
+    const presignedData: R2PresignedUrlResponse = presignResult.data || presignResult;
+
+    await uploadBinaryToR2({
+      fileUri: localUri,
+      presignedData,
+      mimeType,
+    });
+
+    const confirmResult = await confirmR2Upload({
+      fileKey: presignedData.fileKey,
+    });
+
+    return confirmResult.data || confirmResult;
+  } finally {
+    await cleanup();
   }
-
-  validatePhotoLimit(finalSize, limits);
-
-  const resolvedName = fileName || `photo_${Date.now()}.jpg`;
-
-  const presignResult = await getR2PresignedUrl({
-    filename: resolvedName,
-    mimeType,
-    sizeBytes: finalSize,
-    category: "photos",
-    childId,
-  });
-
-  const presignedData: R2PresignedUrlResponse = presignResult.data || presignResult;
-
-  await uploadBinaryToR2({
-    fileUri,
-    presignedData,
-    mimeType,
-  });
-
-  const confirmResult = await confirmR2Upload({
-    fileKey: presignedData.fileKey,
-  });
-
-  return confirmResult.data || confirmResult;
 }
 

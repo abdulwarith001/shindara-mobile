@@ -11,6 +11,7 @@ import { useRouter } from "expo-router";
 import {
   Baby,
   Check,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Heart,
@@ -36,6 +37,7 @@ import {
   RefreshControl,
   ScrollView,
   Share,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -70,23 +72,23 @@ interface RoleOption {
 const INVITE_ROLES: RoleOption[] = [
   {
     role: "co_parent",
-    title: "Co-Parent",
+    title: "Co-Archivist / Collaborator",
     subtitle: "Full author access · Can capture moments, seal letters, and edit profiles",
   },
   {
-    role: "beneficiary",
-    title: "Child Handover (Beneficiary)",
-    subtitle: "Heirloom recipient · Unlocks her personal archive and time capsule vault",
-  },
-  {
     role: "grandparent",
-    title: "Grandparent / Relative",
-    subtitle: "Family contributor · Can share stories and view moments",
+    title: "Family & Friends (Contributor)",
+    subtitle: "Contributor · Can share stories and view moments",
   },
   {
     role: "family_member",
     title: "Viewer",
     subtitle: "Read-only access · Can view the timeline and life books",
+  },
+  {
+    role: "beneficiary",
+    title: "Archive Recipient (Handover)",
+    subtitle: "Heirloom recipient · Unlocks their personal archive and time capsule vault",
   },
 ];
 
@@ -146,12 +148,12 @@ export default function CoParentsScreen() {
     activeChild ? [activeChild._id] : []
   );
 
-  const activeChildName = activeChild?.firstName || "Child";
+  const activeChildName = activeChild?.firstName || "Keepsake";
   const parentName = user?.name || "Parent";
 
   // Summary of selected children for the CTA row
   const selectedChildSummary = useMemo(() => {
-    if (selectedChildIds.length === 0) return "Select Children";
+    if (selectedChildIds.length === 0) return "Select Keepsakes";
     const names = selectedChildIds
       .map((id) => children.find((c: ChildProfile) => c._id === id)?.firstName)
       .filter(Boolean);
@@ -163,8 +165,8 @@ export default function CoParentsScreen() {
   const handleSendInvite = async () => {
     if (selectedChildIds.length === 0) {
       Alert.alert(
-        "Child Archive Required",
-        "Please select at least one child archive to grant access to."
+        "Keepsake Required",
+        "Please select at least one keepsake to grant access to."
       );
       return;
     }
@@ -193,7 +195,7 @@ export default function CoParentsScreen() {
 
       Alert.alert(
         "Invitation Code Created",
-        `A bearer invite for ${selectedChildSummary}’s archive has been generated. Share it with your co-parent to give them immediate access.`,
+        `A bearer invite for ${selectedChildSummary}’s archive has been generated. Share it with your collaborator or relative to give them immediate access.`,
         [
           {
             text: "Done",
@@ -277,38 +279,14 @@ export default function CoParentsScreen() {
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
-              onPress={() => {
-                triggerHaptic("light");
-                router.back();
-              }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
-        </View>
-
-        <Text className="font-serif text-lg font-semibold text-ink">
-          Co-Parents & Family
-        </Text>
-
-        {canInvite ? (
-          <View style={{ width: 44, height: 44 }}>
+          {Platform.OS === "ios" ? (
             <Host style={{ width: 44, height: 44 }}>
               <SwiftUIButton
-                label="Invite"
-                systemImage="plus"
+                label="Back"
+                systemImage="chevron.left"
                 onPress={() => {
-                  triggerHaptic("medium");
-                  setIsInviteModalVisible(true);
+                  triggerHaptic("light");
+                  router.back();
                 }}
                 modifiers={[
                   buttonStyle("glass"),
@@ -319,6 +297,56 @@ export default function CoParentsScreen() {
                 ]}
               />
             </Host>
+          ) : (
+            <TouchableOpacity
+              onPress={() => {
+                triggerHaptic("light");
+                router.back();
+              }}
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <Text className="font-serif text-lg font-semibold text-ink">
+          Collaborators & Family
+        </Text>
+
+        {canInvite ? (
+          <View style={{ width: 44, height: 44 }}>
+            {Platform.OS === "ios" ? (
+              <Host style={{ width: 44, height: 44 }}>
+                <SwiftUIButton
+                  label="Invite"
+                  systemImage="plus"
+                  onPress={() => {
+                    triggerHaptic("medium");
+                    setIsInviteModalVisible(true);
+                  }}
+                  modifiers={[
+                    buttonStyle("glass"),
+                    buttonBorderShape("circle"),
+                    controlSize("regular"),
+                    labelStyle("iconOnly"),
+                    tint(ArchiveColors.ink),
+                  ]}
+                />
+              </Host>
+            ) : (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("medium");
+                  setIsInviteModalVisible(true);
+                }}
+                activeOpacity={0.7}
+                className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+              >
+                <Plus size={20} color={ArchiveColors.ink} />
+              </TouchableOpacity>
+            )}
           </View>
         ) : (
           <View style={{ width: 44, height: 44 }} />
@@ -463,7 +491,7 @@ export default function CoParentsScreen() {
                     <View className="flex-row items-center gap-1.5">
                       <Shield size={12} color="#5D8C6D" />
                       <Text className="font-mono text-[11px] text-emerald-700">
-                        Co-Parent Access
+                        Collaborator Access
                       </Text>
                     </View>
 
@@ -478,11 +506,11 @@ export default function CoParentsScreen() {
         </View>
 
         {/* ============================================================== */}
-        {/* 1B. HEIRLOOM BENEFICIARY (CHILD HANDOVER)                      */}
+        {/* 1B. HEIRLOOM BENEFICIARY (HANDOVER RECIPIENT)                 */}
         {/* ============================================================== */}
         <View className="mb-6">
           <Text className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
-            Child Handover (Beneficiary)
+            Handover Recipient (Beneficiary)
           </Text>
 
           {(currentChild as any)?.beneficiaryId && typeof (currentChild as any).beneficiaryId === "object" ? (
@@ -506,7 +534,7 @@ export default function CoParentsScreen() {
                     </View>
 
                     <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                      Child Beneficiary · {(currentChild as any).beneficiaryId.email}
+                      Keepsake Beneficiary · {(currentChild as any).beneficiaryId.email}
                     </Text>
                   </View>
                 </View>
@@ -646,7 +674,7 @@ export default function CoParentsScreen() {
                 No Pending Invitations
               </Text>
               <Text className="mt-1 text-center font-sans text-xs text-ink-secondary leading-4 max-w-[260px]">
-                Generate a secure bearer code to invite your co-parent or relative to {activeChildName}’s archive.
+                Generate a secure bearer code to invite your collaborator, partner, or relative to {activeChildName}’s archive.
               </Text>
             </View>
           )}
@@ -658,7 +686,7 @@ export default function CoParentsScreen() {
         <View className="mt-2">
           {canInvite ? (
             <AppButton
-              label="Invite Another Co-Parent or Relative"
+              label="Invite Collaborator or Relative"
               variant="primary"
               shiny
               leftIcon={<Plus size={18} color={ArchiveColors.cream} />}
@@ -670,7 +698,7 @@ export default function CoParentsScreen() {
           ) : (
             <View className="rounded-2xl border border-stone-line bg-surface p-4 items-center">
               <Text className="font-sans text-xs text-ink-secondary text-center">
-                Only co-parents and the primary archivist can generate invitations to this archive.
+                Only collaborators and the primary archivist can generate invitations to this archive.
               </Text>
             </View>
           )}
@@ -678,7 +706,7 @@ export default function CoParentsScreen() {
       </ScrollView>
 
       {/* ============================================================== */}
-      {/* MODAL: INVITE FAMILY MEMBER                                     */}
+      {/* MODAL: INVITE COLLABORATOR / FAMILY                            */}
       {/* ============================================================== */}
       <Modal
         visible={isInviteModalVisible}
@@ -688,29 +716,50 @@ export default function CoParentsScreen() {
       >
         <View className="flex-1 bg-canvas">
           {/* Header */}
-          <View className="flex-row items-center justify-between px-6 pt-6 pb-4 border-b border-sand-border">
+          <View
+            style={{
+              paddingTop:
+                Platform.OS === "android"
+                  ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0, 44) + 12
+                  : 24,
+            }}
+            className="flex-row items-center justify-between px-6 pb-4 border-b border-sand-border"
+          >
             <Text className="font-serif text-2xl font-normal text-ink">
-              Invite Family
+              Invite Collaborator
             </Text>
 
             <View style={{ width: 36, height: 36 }}>
-              <Host style={{ width: 36, height: 36 }}>
-                <SwiftUIButton
-                  label="Close"
-                  systemImage="xmark"
+              {Platform.OS === "ios" ? (
+                <Host style={{ width: 36, height: 36 }}>
+                  <SwiftUIButton
+                    label="Close"
+                    systemImage="xmark"
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setIsInviteModalVisible(false);
+                    }}
+                    modifiers={[
+                      buttonStyle("glass"),
+                      buttonBorderShape("circle"),
+                      controlSize("small"),
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                </Host>
+              ) : (
+                <TouchableOpacity
                   onPress={() => {
                     triggerHaptic("light");
                     setIsInviteModalVisible(false);
                   }}
-                  modifiers={[
-                    buttonStyle("glass"),
-                    buttonBorderShape("circle"),
-                    controlSize("small"),
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              </Host>
+                  activeOpacity={0.7}
+                  className="h-9 w-9 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                >
+                  <X size={18} color={ArchiveColors.ink} />
+                </TouchableOpacity>
+              )}
             </View>
           </View>
 
@@ -734,7 +783,7 @@ export default function CoParentsScreen() {
                   </Text>
                 </View>
                 <Text className="font-sans text-xs leading-5 text-ink-secondary">
-                  No recipient email or name is needed. This invitation generates a single-use link. When your co-parent or relative opens the link, they can claim access immediately.
+                  No recipient email or name is needed. This invitation generates a single-use link. When your collaborator, partner, or family member opens the link, they can claim access immediately.
                 </Text>
               </View>
 
@@ -763,8 +812,8 @@ export default function CoParentsScreen() {
                       <Text className="font-sans text-xs text-ink-secondary mt-0.5">
                         {selectedChildIds.length}{" "}
                         {selectedChildIds.length === 1
-                          ? "child archive selected"
-                          : "child archives selected"}
+                          ? "archive selected"
+                          : "archives selected"}
                       </Text>
                     </View>
                   </View>
@@ -887,10 +936,10 @@ export default function CoParentsScreen() {
                 {/* Header */}
                 <View className="mb-5">
                   <Text className="font-serif text-xl font-semibold text-ink text-center">
-                    Select Children
+                    Select Keepsakes
                   </Text>
                   <Text className="font-sans text-xs text-ink-secondary text-center mt-1">
-                    Choose which children this person will see or manage
+                    Choose which keepsakes this collaborator will see or manage
                   </Text>
                 </View>
 
@@ -990,7 +1039,18 @@ export default function CoParentsScreen() {
                             numberOfLines={1}
                             className="font-mono text-[10px] text-ink-muted text-center mt-0.5"
                           >
-                            {child.gender === "boy" ? "Son" : "Daughter"} · {child.birthDate.year}
+                            {child.relationshipType === "partner"
+                              ? child.gender === "boy" || child.gender === "male"
+                                ? "Partner"
+                                : "Partner"
+                              : child.relationshipType === "friend"
+                              ? "Close Friend"
+                              : child.relationshipType === "self"
+                              ? "Personal"
+                              : child.gender === "boy" || child.gender === "male"
+                              ? "Son"
+                              : "Daughter"}{" "}
+                            · {child.birthDate.year}
                           </Text>
                         </TouchableOpacity>
                       );
@@ -1004,7 +1064,7 @@ export default function CoParentsScreen() {
                     label={
                       selectedChildIds.length > 0
                         ? `Done (${selectedChildIds.length} Selected)`
-                        : "Select at least 1 child"
+                        : "Select at least 1 keepsake"
                     }
                     variant="primary"
                     size="lg"

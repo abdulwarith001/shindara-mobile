@@ -13,8 +13,10 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
+  StatusBar as RNStatusBar,
   Text,
   TextInput,
   TouchableOpacity,
@@ -22,8 +24,9 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { Camera, Check, Edit2, Plus, Trash2 } from "lucide-react-native";
+import { Camera, Check, ChevronLeft, Edit2, Plus, Trash2, X } from "lucide-react-native";
 import LottieView from "lottie-react-native";
+import Animated, { FadeInDown, FadeOutUp } from "react-native-reanimated";
 import { useDispatch, useSelector } from "react-redux";
 import {
   useCreateChildMutation,
@@ -35,7 +38,7 @@ import { setActiveChild } from "../slices/globalAuthSlice";
 import { useGetCloudinarySignatureMutation } from "../slices/mediaApiSlice";
 import { uploadImageToCloudinary } from "../services/MediaUploader";
 import { RootState } from "../store/store";
-import { ChildGender, ChildProfile } from "../data/types";
+import { ChildGender, ChildProfile, RelationshipType } from "../data/types";
 import { AppButton, triggerHaptic } from "../components/ui/Button";
 import {
   CalendarDateValue,
@@ -77,6 +80,7 @@ export default function ChildrenScreen() {
   // Edit Child Sheet State
   const [editingChild, setEditingChild] = useState<ChildProfile | null>(null);
   const [editFirstName, setEditFirstName] = useState("");
+  const [editRelationship, setEditRelationship] = useState<RelationshipType>("child");
   const [editGender, setEditGender] = useState<ChildGender>("girl");
   const [editBirthDate, setEditBirthDate] = useState<CalendarDateValue>({
     year: 2024,
@@ -90,12 +94,16 @@ export default function ChildrenScreen() {
   const [isAddModalVisible, setIsAddModalVisible] = useState(false);
   const [newFirstName, setNewFirstName] = useState("");
   const [newFirstNameError, setNewFirstNameError] = useState("");
+  const [newRelationship, setNewRelationship] = useState<RelationshipType>("child");
   const [newGender, setNewGender] = useState<ChildGender>("girl");
   const [newBirthDate, setNewBirthDate] = useState<CalendarDateValue>({
     year: 2026,
     monthIndex: 6,
     day: 19,
   });
+
+  // Success Feedback Toast
+  const [successToast, setSuccessToast] = useState<string | null>(null);
 
   // Calculate age display helper
   const getAgeDisplay = (isoDate: string) => {
@@ -118,6 +126,7 @@ export default function ChildrenScreen() {
     triggerHaptic("medium");
     setEditingChild(child);
     setEditFirstName(child.firstName);
+    setEditRelationship(child.relationshipType || "child");
     setEditGender(child.gender);
     setEditAvatarUri(child.avatarUri);
     setEditBirthDate({
@@ -212,9 +221,10 @@ export default function ChildrenScreen() {
     ).toISOString();
 
     try {
-      const updated = await updateChildMutation({
+      const patchPayload: any = {
         id: editingChild._id,
         firstName: trimmed,
+        relationshipType: editRelationship,
         gender: editGender,
         birthDate: {
           year: editBirthDate.year,
@@ -222,8 +232,13 @@ export default function ChildrenScreen() {
           day: editBirthDate.day,
           isoDate,
         },
-        avatarUri: editAvatarUri,
-      }).unwrap();
+      };
+
+      if (editAvatarUri !== undefined) {
+        patchPayload.avatarUri = editAvatarUri;
+      }
+
+      const updated = await updateChildMutation(patchPayload).unwrap();
 
       if (activeChild && activeChild._id === editingChild._id) {
         dispatch(setActiveChild(updated));
@@ -231,9 +246,22 @@ export default function ChildrenScreen() {
 
       triggerHaptic("success");
       setEditingChild(null);
+      setSuccessToast(`${trimmed}’s keepsake updated`);
+      setTimeout(() => setSuccessToast(null), 3200);
     } catch (err: any) {
       triggerHaptic("warning");
-      Alert.alert("Error", err?.data?.message || "Failed to update child profile.");
+      const validationDetails = err?.data?.errors
+        ? err.data.errors
+            .map((e: any) => `${e.path?.join(".") || "field"}: ${e.message}`)
+            .join("\n")
+        : null;
+      Alert.alert(
+        "Error",
+        validationDetails ||
+          err?.data?.message ||
+          err?.message ||
+          "Failed to update keepsake."
+      );
     }
   };
 
@@ -249,14 +277,14 @@ export default function ChildrenScreen() {
     if (children.length <= 1) {
       Alert.alert(
         "Cannot Delete",
-        "Your account must have at least one child profile."
+        "Your account must have at least one keepsake."
       );
       return;
     }
 
     Alert.alert(
-      "Delete Child",
-      `Are you sure you want to delete ${child.firstName}’s profile and memories? This action cannot be undone.`,
+      "Delete Keepsake",
+      `Are you sure you want to delete ${child.firstName}’s keepsake and memories? This action cannot be undone.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -267,6 +295,8 @@ export default function ChildrenScreen() {
               await deleteChildMutation(child._id).unwrap();
               setEditingChild(null);
               triggerHaptic("success");
+              setSuccessToast(`${child.firstName}’s keepsake deleted`);
+              setTimeout(() => setSuccessToast(null), 3200);
             } catch (err: any) {
               triggerHaptic("warning");
               Alert.alert("Error", err?.data?.message || "Failed to delete child profile.");
@@ -295,6 +325,7 @@ export default function ChildrenScreen() {
     try {
       const created = await createChild({
         firstName: trimmed,
+        relationshipType: newRelationship,
         gender: newGender,
         birthDate: {
           year: newBirthDate.year,
@@ -302,13 +333,22 @@ export default function ChildrenScreen() {
           day: newBirthDate.day,
           isoDate,
         },
-        coverVolumeTitle: "The Early Years",
+        coverVolumeTitle:
+          newRelationship === "partner"
+            ? "The Story of Us"
+            : newRelationship === "friend"
+            ? "Friendship Chronicles"
+            : newRelationship === "self"
+            ? "My Life Chapters"
+            : "The Early Years",
       }).unwrap();
 
       triggerHaptic("success");
       setIsAddModalVisible(false);
       setNewFirstName("");
       setNewFirstNameError("");
+      setSuccessToast(`${created.firstName}’s keepsake created`);
+      setTimeout(() => setSuccessToast(null), 3200);
       if (!activeChild) {
         dispatch(setActiveChild(created));
       }
@@ -320,53 +360,102 @@ export default function ChildrenScreen() {
 
   return (
     <View className="flex-1 bg-canvas">
+      {/* Floating Success Toast */}
+      {successToast ? (
+        <Animated.View
+          entering={FadeInDown.duration(280)}
+          exiting={FadeOutUp.duration(220)}
+          style={{
+            position: "absolute",
+            top: insets.top + 64,
+            left: 20,
+            right: 20,
+            zIndex: 9999,
+          }}
+          className="flex-row items-center justify-center rounded-2xl border border-ochre/40 bg-surface px-4 py-3 shadow-lg"
+        >
+          <View className="mr-2.5 h-6 w-6 items-center justify-center rounded-full bg-ochre">
+            <Check size={13} color={ArchiveColors.cream} strokeWidth={3} />
+          </View>
+          <Text className="font-serif text-sm font-semibold text-ink">
+            {successToast}
+          </Text>
+        </Animated.View>
+      ) : null}
+
       {/* 100% Native iOS Liquid Glass Navigation Header */}
       <View
         style={{ paddingTop: insets.top + 8 }}
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 44, height: 44 }}>
+              <SwiftUIButton
+                label="Back"
+                systemImage="chevron.left"
+                onPress={() => {
+                  triggerHaptic("light");
+                  router.back();
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={() => {
                 triggerHaptic("light");
                 router.back();
               }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <Text className="font-serif text-lg font-semibold text-ink">
-          Children
+          Keepsakes
         </Text>
 
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Add"
-              systemImage="plus"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 44, height: 44 }}>
+              <SwiftUIButton
+                label="Add"
+                systemImage="plus"
+                onPress={() => {
+                  triggerHaptic("medium");
+                  setIsAddModalVisible(true);
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={() => {
                 triggerHaptic("medium");
                 setIsAddModalVisible(true);
               }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <Plus size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -387,18 +476,18 @@ export default function ChildrenScreen() {
         }}
       >
         <Text className="font-serif text-2xl font-normal text-ink">
-          Family Profiles
+          Your Keepsakes
         </Text>
         <Text className="mt-1 font-sans text-xs text-ink-secondary mb-6">
-          Switch between children or update names, birthdays, and pronouns.
+          Switch between keepsakes or update names, dates, and relationships.
         </Text>
 
-        {/* Children Cards List */}
+        {/* Keepsake Cards List */}
         {isLoadingChildren ? (
           <View className="items-center justify-center py-20 px-6">
             <ActivityIndicator size="large" color={ArchiveColors.ochre} />
             <Text className="mt-4 font-serif text-base text-ink">
-              Loading Archives...
+              Loading Keepsakes...
             </Text>
           </View>
         ) : children.length === 0 ? (
@@ -410,14 +499,14 @@ export default function ChildrenScreen() {
               style={{ width: 180, height: 180 }}
             />
             <Text className="mt-4 text-center font-serif text-2xl text-ink">
-              No Child Profiles Yet
+              No Keepsakes Yet
             </Text>
             <Text className="mt-2 text-center font-sans text-sm text-ink-secondary leading-5 max-w-[280px]">
-              Every heirloom begins with a first name. Add your child’s archive to begin recording their journey.
+              Every memory begins with a name. Create a keepsake for your child, partner, friend, or yourself to begin chronicling chapters and voice notes.
             </Text>
             <View className="mt-6 w-full max-w-[240px]">
               <AppButton
-                label="Add Child Profile"
+                label="Create a Keepsake"
                 shiny
                 onPress={() => setIsAddModalVisible(true)}
               />
@@ -498,7 +587,17 @@ export default function ChildrenScreen() {
                         </View>
 
                         <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                          {child.gender === "girl" ? "Daughter (She/Her)" : "Son (He/Him)"}
+                          {child.relationshipType === "partner"
+                            ? child.gender === "boy" || child.gender === "male"
+                              ? "Partner (Boyfriend / Husband)"
+                              : "Partner (Girlfriend / Wife)"
+                            : child.relationshipType === "friend"
+                            ? "Close Friend"
+                            : child.relationshipType === "self"
+                            ? "Personal Keepsake"
+                            : child.gender === "boy"
+                            ? "Son (He/Him)"
+                            : "Daughter (She/Her)"}
                         </Text>
                       </View>
                     </View>
@@ -525,7 +624,9 @@ export default function ChildrenScreen() {
                         </Text>
                       </View>
                       <Text className="font-sans text-xs text-ink-secondary">
-                        Born {birthText}
+                        {child.relationshipType === "partner"
+                          ? `Story Date ${birthText}`
+                          : `Born ${birthText}`}
                       </Text>
                     </View>
 
@@ -547,10 +648,10 @@ export default function ChildrenScreen() {
           </View>
         )}
 
-        {/* Custom Add Child & Join Archive Buttons */}
+        {/* Custom Add Keepsake & Join Archive Buttons */}
         <View className="mt-6 gap-3">
           <AppButton
-            label="Add Another Child"
+            label="Create Another Keepsake"
             variant="primary"
             size="lg"
             shiny
@@ -562,7 +663,7 @@ export default function ChildrenScreen() {
           />
 
           <AppButton
-            label="Have an Invite Code? Join Archive"
+            label="Have an Invite Code? Join Keepsake"
             variant="secondary"
             size="md"
             onPress={() => {
@@ -585,30 +686,51 @@ export default function ChildrenScreen() {
         {editingChild && (
           <View className="flex-1 bg-canvas">
             {/* Modal Header */}
-            <View className="flex-row items-center justify-between px-6 pt-6 pb-4 border-b border-sand-border">
+            <View
+              style={{
+                paddingTop:
+                  Platform.OS === "android"
+                    ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0, 44) + 12
+                    : 24,
+              }}
+              className="flex-row items-center justify-between px-6 pb-4 border-b border-sand-border"
+            >
               <Text className="font-serif text-2xl font-normal text-ink">
-                Edit {editingChild.firstName}
+                Edit Keepsake · {editingChild.firstName}
               </Text>
 
-              {/* Native Liquid Glass Close Button */}
+              {/* Close Button */}
               <View style={{ width: 36, height: 36 }}>
-                <Host style={{ width: 36, height: 36 }}>
-                  <SwiftUIButton
-                    label="Close"
-                    systemImage="xmark"
+                {Platform.OS === "ios" ? (
+                  <Host style={{ width: 36, height: 36 }}>
+                    <SwiftUIButton
+                      label="Close"
+                      systemImage="xmark"
+                      onPress={() => {
+                        triggerHaptic("light");
+                        setEditingChild(null);
+                      }}
+                      modifiers={[
+                        buttonStyle("glass"),
+                        buttonBorderShape("circle"),
+                        controlSize("small"),
+                        labelStyle("iconOnly"),
+                        tint(ArchiveColors.ink),
+                      ]}
+                    />
+                  </Host>
+                ) : (
+                  <TouchableOpacity
                     onPress={() => {
                       triggerHaptic("light");
                       setEditingChild(null);
                     }}
-                    modifiers={[
-                      buttonStyle("glass"),
-                      buttonBorderShape("circle"),
-                      controlSize("small"),
-                      labelStyle("iconOnly"),
-                      tint(ArchiveColors.ink),
-                    ]}
-                  />
-                </Host>
+                    activeOpacity={0.7}
+                    className="h-9 w-9 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                  >
+                    <X size={18} color={ArchiveColors.ink} />
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
 
@@ -736,21 +858,73 @@ export default function ChildrenScreen() {
                 </View>
               </View>
 
+              {/* Relationship Type Selector */}
+              <Text className="mt-2 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                Relationship
+              </Text>
+              <View className="mb-4 flex-row gap-2">
+                {[
+                  { type: "child" as const, label: "Child" },
+                  { type: "partner" as const, label: "Partner" },
+                  { type: "friend" as const, label: "Friend" },
+                  { type: "self" as const, label: "Myself" },
+                ].map((item) => (
+                  <TouchableOpacity
+                    key={item.type}
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setEditRelationship(item.type);
+                    }}
+                    className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
+                      editRelationship === item.type
+                        ? "border-gold bg-gold/15"
+                        : "border-sand-border bg-surface"
+                    }`}
+                  >
+                    <Text
+                      className={`font-sans text-xs font-semibold ${
+                        editRelationship === item.type ? "text-[#A26D23]" : "text-ink"
+                      }`}
+                    >
+                      {item.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
               {/* First Name */}
               <Text className="mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-                First Name
+                {editRelationship === "child"
+                  ? "Child’s First Name"
+                  : editRelationship === "partner"
+                  ? "Partner’s First Name"
+                  : editRelationship === "friend"
+                  ? "Friend’s First Name"
+                  : "Your First Name"}
               </Text>
               <TextInput
                 value={editFirstName}
                 onChangeText={setEditFirstName}
-                placeholder="Child's first name"
+                placeholder={
+                  editRelationship === "partner"
+                    ? "e.g. Maya or Sofia"
+                    : editRelationship === "friend"
+                    ? "e.g. Alex or Jordan"
+                    : editRelationship === "self"
+                    ? "Your first name"
+                    : "Child's first name"
+                }
                 placeholderTextColor="#9C9488"
                 className="rounded-2xl border border-sand-border bg-surface px-4 py-3.5 font-serif text-lg text-ink"
               />
 
-              {/* Gender */}
+              {/* Gender / Pronouns */}
               <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-                Daughter or Son?
+                {editRelationship === "child"
+                  ? "Daughter or Son?"
+                  : editRelationship === "partner"
+                  ? "Partner Pronouns"
+                  : "Pronouns"}
               </Text>
               <View className="flex-row gap-3">
                 <TouchableOpacity
@@ -769,7 +943,11 @@ export default function ChildrenScreen() {
                       editGender === "girl" ? "text-[#A26D23]" : "text-ink"
                     }`}
                   >
-                    Daughter (She/Her)
+                    {editRelationship === "child"
+                      ? "Daughter (She/Her)"
+                      : editRelationship === "partner"
+                      ? "Girlfriend / Wife"
+                      : "She / Her"}
                   </Text>
                 </TouchableOpacity>
 
@@ -789,21 +967,25 @@ export default function ChildrenScreen() {
                       editGender === "boy" ? "text-[#A26D23]" : "text-ink"
                     }`}
                   >
-                    Son (He/Him)
+                    {editRelationship === "child"
+                      ? "Son (He/Him)"
+                      : editRelationship === "partner"
+                      ? "Boyfriend / Husband"
+                      : "He / Him"}
                   </Text>
                 </TouchableOpacity>
               </View>
 
               {/* Birth Date */}
               <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-                Birth Date
+                {editRelationship === "partner" ? "Anniversary or Birthday" : "Birth Date"}
               </Text>
               <View className="mb-4">
                 <DateCalendarPicker
                   value={editBirthDate}
                   onChange={setEditBirthDate}
                   showAgeBanner
-                  bannerPrefix="Born"
+                  bannerPrefix={editRelationship === "partner" ? "Story Date" : "Born"}
                 />
               </View>
 
@@ -867,30 +1049,51 @@ export default function ChildrenScreen() {
       >
         <View className="flex-1 bg-canvas">
           {/* Modal Header */}
-          <View className="flex-row items-center justify-between px-6 pt-6 pb-4 border-b border-sand-border">
+          <View
+            style={{
+              paddingTop:
+                Platform.OS === "android"
+                  ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0, 44) + 12
+                  : 24,
+            }}
+            className="flex-row items-center justify-between px-6 pb-4 border-b border-sand-border"
+          >
             <Text className="font-serif text-2xl font-normal text-ink">
-              Add Child
+              New Keepsake
             </Text>
 
-            {/* Native Liquid Glass Close Button */}
+            {/* Close Button */}
             <View style={{ width: 36, height: 36 }}>
-              <Host style={{ width: 36, height: 36 }}>
-                <SwiftUIButton
-                  label="Close"
-                  systemImage="xmark"
+              {Platform.OS === "ios" ? (
+                <Host style={{ width: 36, height: 36 }}>
+                  <SwiftUIButton
+                    label="Close"
+                    systemImage="xmark"
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setIsAddModalVisible(false);
+                    }}
+                    modifiers={[
+                      buttonStyle("glass"),
+                      buttonBorderShape("circle"),
+                      controlSize("small"),
+                      labelStyle("iconOnly"),
+                      tint(ArchiveColors.ink),
+                    ]}
+                  />
+                </Host>
+              ) : (
+                <TouchableOpacity
                   onPress={() => {
                     triggerHaptic("light");
                     setIsAddModalVisible(false);
                   }}
-                  modifiers={[
-                    buttonStyle("glass"),
-                    buttonBorderShape("circle"),
-                    controlSize("small"),
-                    labelStyle("iconOnly"),
-                    tint(ArchiveColors.ink),
-                  ]}
-                />
-              </Host>
+                  activeOpacity={0.7}
+                  className="h-9 w-9 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+                >
+                  <X size={18} color={ArchiveColors.ink} />
+                </TouchableOpacity>
+              )}
             </View>
           </View>
 
@@ -904,9 +1107,49 @@ export default function ChildrenScreen() {
             }}
             showsVerticalScrollIndicator={false}
           >
+            {/* Archive Relationship Type */}
+            <Text className="mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+              Who is this keepsake for?
+            </Text>
+            <View className="flex-row flex-wrap gap-2 mb-5">
+              {[
+                { type: "child" as const, label: "👶 My Child" },
+                { type: "partner" as const, label: "❤️ My Partner" },
+                { type: "friend" as const, label: "🤝 Close Friend" },
+                { type: "self" as const, label: "📖 Myself" },
+              ].map((item) => (
+                <TouchableOpacity
+                  key={item.type}
+                  onPress={() => {
+                    triggerHaptic("selection");
+                    setNewRelationship(item.type);
+                  }}
+                  className={`px-3.5 py-2.5 rounded-xl border ${
+                    newRelationship === item.type
+                      ? "border-gold bg-gold/15"
+                      : "border-sand-border bg-surface"
+                  }`}
+                >
+                  <Text
+                    className={`font-sans text-xs font-semibold ${
+                      newRelationship === item.type ? "text-[#A26D23]" : "text-ink"
+                    }`}
+                  >
+                    {item.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
             {/* First Name */}
             <Text className="mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-              Child’s First Name
+              {newRelationship === "child"
+                ? "Child’s First Name"
+                : newRelationship === "partner"
+                ? "Partner’s First Name"
+                : newRelationship === "friend"
+                ? "Friend’s First Name"
+                : "Your First Name"}
             </Text>
             <TextInput
               value={newFirstName}
@@ -914,7 +1157,13 @@ export default function ChildrenScreen() {
                 setNewFirstName(txt);
                 if (newFirstNameError) setNewFirstNameError("");
               }}
-              placeholder="e.g. Maya or Kael"
+              placeholder={
+                newRelationship === "partner"
+                  ? "e.g. Maya or Sofia"
+                  : newRelationship === "friend"
+                  ? "e.g. Alex or Jordan"
+                  : "e.g. Maya or Kael"
+              }
               placeholderTextColor="#9C9488"
               autoFocus
               className={`rounded-2xl border bg-surface px-4 py-3.5 font-serif text-lg text-ink ${
@@ -929,7 +1178,11 @@ export default function ChildrenScreen() {
 
             {/* Gender */}
             <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-              Daughter or Son?
+              {newRelationship === "child"
+                ? "Daughter or Son?"
+                : newRelationship === "partner"
+                ? "Girlfriend or Boyfriend?"
+                : "Gender / Pronouns"}
             </Text>
             <View className="flex-row gap-3">
               <TouchableOpacity
@@ -948,7 +1201,11 @@ export default function ChildrenScreen() {
                     newGender === "girl" ? "text-[#A26D23]" : "text-ink"
                   }`}
                 >
-                  Daughter (She/Her)
+                  {newRelationship === "child"
+                    ? "Daughter (She/Her)"
+                    : newRelationship === "partner"
+                    ? "Girlfriend / Her"
+                    : "She / Her"}
                 </Text>
               </TouchableOpacity>
 
@@ -968,14 +1225,18 @@ export default function ChildrenScreen() {
                     newGender === "boy" ? "text-[#A26D23]" : "text-ink"
                   }`}
                 >
-                  Son (He/Him)
+                  {newRelationship === "child"
+                    ? "Son (He/Him)"
+                    : newRelationship === "partner"
+                    ? "Boyfriend / Him"
+                    : "He / Him"}
                 </Text>
               </TouchableOpacity>
             </View>
 
-            {/* Birth Date */}
+            {/* Birth Date / Anniversary */}
             <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-              Birth Date
+              {newRelationship === "partner" ? "Anniversary or Birthday" : "Birth Date"}
             </Text>
             <View className="mb-4">
               <DateCalendarPicker
@@ -995,7 +1256,7 @@ export default function ChildrenScreen() {
             className="px-6 pt-3 bg-canvas"
           >
             <AppButton
-              label={isCreatingChild ? "Creating Archive..." : "Add Child"}
+              label={isCreatingChild ? "Creating Keepsake..." : "Create Keepsake"}
               variant="primary"
               size="lg"
               shiny={!isCreatingChild}

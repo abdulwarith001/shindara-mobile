@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -22,10 +23,12 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import {
+  ChevronLeft,
   Feather,
   Hourglass,
   Lock,
   LockOpen,
+  Plus,
   Sparkles,
   Trash2,
   X,
@@ -446,38 +449,14 @@ export default function FutureNotesScreen() {
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 42, height: 42 }}>
-          <Host style={{ width: 42, height: 42 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
-              onPress={() => {
-                triggerHaptic("light");
-                router.back();
-              }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
-        </View>
-
-        <Text className="font-serif text-xl text-ink font-semibold">
-          Locked Future Notes
-        </Text>
-
-        {!isViewer ? (
-          <View style={{ width: 42, height: 42 }}>
+          {Platform.OS === "ios" ? (
             <Host style={{ width: 42, height: 42 }}>
               <SwiftUIButton
-                label="Compose"
-                systemImage="plus"
+                label="Back"
+                systemImage="chevron.left"
                 onPress={() => {
-                  triggerHaptic("medium");
-                  router.push("/compose-future-note");
+                  triggerHaptic("light");
+                  router.back();
                 }}
                 modifiers={[
                   buttonStyle("glass"),
@@ -488,6 +467,56 @@ export default function FutureNotesScreen() {
                 ]}
               />
             </Host>
+          ) : (
+            <TouchableOpacity
+              onPress={() => {
+                triggerHaptic("light");
+                router.back();
+              }}
+              activeOpacity={0.7}
+              className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <Text className="font-serif text-xl text-ink font-semibold">
+          Locked Future Notes
+        </Text>
+
+        {!isViewer ? (
+          <View style={{ width: 42, height: 42 }}>
+            {Platform.OS === "ios" ? (
+              <Host style={{ width: 42, height: 42 }}>
+                <SwiftUIButton
+                  label="Compose"
+                  systemImage="plus"
+                  onPress={() => {
+                    triggerHaptic("medium");
+                    router.push("/compose-future-note");
+                  }}
+                  modifiers={[
+                    buttonStyle("glass"),
+                    buttonBorderShape("circle"),
+                    controlSize("regular"),
+                    labelStyle("iconOnly"),
+                    tint(ArchiveColors.ink),
+                  ]}
+                />
+              </Host>
+            ) : (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("medium");
+                  router.push("/compose-future-note");
+                }}
+                activeOpacity={0.7}
+                className="h-[42px] w-[42px] items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+              >
+                <Plus size={20} color={ArchiveColors.ink} />
+              </TouchableOpacity>
+            )}
           </View>
         ) : (
           <View style={{ width: 42, height: 42 }} />

@@ -3,6 +3,7 @@ import { Image } from "expo-image";
 import React, { useCallback, useMemo, useState } from "react";
 import {
   Alert,
+  Platform,
   RefreshControl,
   ScrollView,
   Text,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react-native";
 import { useDispatch, useSelector } from "react-redux";
 import { AppButton, triggerHaptic } from "../../components/ui/Button";
+import { ChildSwitcherModal } from "../../components/ChildSwitcherModal";
 import { ArchiveColors } from "../../constants/theme";
 import { ChildProfile } from "../../data/types";
 import { useDeleteSessionMutation } from "../../slices/authApiSlice";
@@ -39,6 +41,7 @@ export default function MoreScreen() {
   const [deleteSession, { isLoading: isSigningOut }] = useDeleteSessionMutation();
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isChildSwitcherOpen, setIsChildSwitcherOpen] = useState(false);
 
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;
@@ -107,7 +110,7 @@ export default function MoreScreen() {
       })),
       {
         id: "manage_children",
-        title: "Manage Children",
+        title: "Manage Keepsakes",
         image: "slider.horizontal.3" as MenuAction["image"],
       },
     ];
@@ -185,20 +188,36 @@ export default function MoreScreen() {
             {childName}
           </Text>
 
-          {/* Switch Child Native Liquid Glass Dropdown Trigger */}
+          {/* Switch Keepsake Trigger (iOS Native MenuView / Android Custom Switcher) */}
           <View style={{ marginTop: 10 }}>
-            <MenuView
-              title="Switch Child"
-              actions={menuActions}
-              onPressAction={handleMenuAction}
-            >
-              <View className="flex-row items-center gap-1.5 rounded-full border border-sand-border bg-surface px-3.5 py-1.5">
+            {Platform.OS === "ios" ? (
+              <MenuView
+                title="Switch Keepsake"
+                actions={menuActions}
+                onPressAction={handleMenuAction}
+              >
+                <View className="flex-row items-center gap-1.5 rounded-full border border-sand-border bg-surface px-3.5 py-1.5">
+                  <Text className="font-sans text-xs font-medium text-ink">
+                    Switch keepsake
+                  </Text>
+                  <ChevronDown size={13} color="#9C9488" />
+                </View>
+              </MenuView>
+            ) : (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerHaptic("selection");
+                  setIsChildSwitcherOpen(true);
+                }}
+                activeOpacity={0.7}
+                className="flex-row items-center gap-1.5 rounded-full border border-sand-border bg-surface px-3.5 py-1.5"
+              >
                 <Text className="font-sans text-xs font-medium text-ink">
-                  Switch child
+                  Switch keepsake
                 </Text>
                 <ChevronDown size={13} color="#9C9488" />
-              </View>
-            </MenuView>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -281,10 +300,10 @@ export default function MoreScreen() {
                 </View>
                 <View>
                   <Text className="font-serif text-[15px] font-semibold text-ink">
-                    Co-Parents
+                    Collaborators & Family
                   </Text>
                   <Text className="font-sans text-xs text-ink-secondary">
-                    View co-parents or invite family members
+                    View collaborators or invite family & friends
                   </Text>
                 </View>
               </View>
@@ -346,7 +365,9 @@ export default function MoreScreen() {
                     Settings
                   </Text>
                   <Text className="font-sans text-xs text-ink-secondary">
-                    Face ID, backup & data export
+                    {Platform.OS === "ios"
+                      ? "Face ID, backup & data export"
+                      : "Biometrics, backup & data export"}
                   </Text>
                 </View>
               </View>
@@ -382,6 +403,24 @@ export default function MoreScreen() {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      {/* Android Custom Child Switcher Dropdown Modal */}
+      {Platform.OS !== "ios" && (
+        <ChildSwitcherModal
+          visible={isChildSwitcherOpen}
+          onClose={() => setIsChildSwitcherOpen(false)}
+          children={children}
+          activeChild={child || null}
+          onSelectChild={(selectedChild) => {
+            setIsChildSwitcherOpen(false);
+            if (selectedChild._id !== child?._id) {
+              dispatch(setActiveChild(selectedChild));
+              router.push("/switch-success");
+            }
+          }}
+          onManageChildren={() => router.push("/children")}
+        />
+      )}
     </View>
   );
 }

@@ -136,7 +136,7 @@ export function ChapterPrologueLeaf({
           </Text>
           <Text className="font-sans text-xs text-ink-muted">·</Text>
           <Text className="font-sans text-xs text-ink-muted">
-            By {node.capturedBy.name}
+            By {node.capturedBy?.name || "Family"}
           </Text>
           {node.locationName ? (
             <>

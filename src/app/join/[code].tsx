@@ -14,6 +14,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Eye,
   EyeOff,
@@ -301,7 +302,7 @@ export default function JoinCodeScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
       className="flex-1 bg-canvas"
     >
       {/* 100% Native iOS Liquid Glass Header Bar (Borderless) */}
@@ -310,10 +311,30 @@ export default function JoinCodeScreen() {
         className="px-5 pb-3 flex-row items-center justify-between"
       >
         <View style={{ width: 44, height: 44 }}>
-          <Host style={{ width: 44, height: 44 }}>
-            <SwiftUIButton
-              label="Back"
-              systemImage="chevron.left"
+          {Platform.OS === "ios" ? (
+            <Host style={{ width: 44, height: 44 }}>
+              <SwiftUIButton
+                label="Back"
+                systemImage="chevron.left"
+                onPress={() => {
+                  triggerHaptic("light");
+                  if (isNewUserFlow && unauthStep === "profile") {
+                    setUnauthStep("review");
+                  } else {
+                    router.back();
+                  }
+                }}
+                modifiers={[
+                  buttonStyle("glass"),
+                  buttonBorderShape("circle"),
+                  controlSize("regular"),
+                  labelStyle("iconOnly"),
+                  tint(ArchiveColors.ink),
+                ]}
+              />
+            </Host>
+          ) : (
+            <TouchableOpacity
               onPress={() => {
                 triggerHaptic("light");
                 if (isNewUserFlow && unauthStep === "profile") {
@@ -322,15 +343,12 @@ export default function JoinCodeScreen() {
                   router.back();
                 }
               }}
-              modifiers={[
-                buttonStyle("glass"),
-                buttonBorderShape("circle"),
-                controlSize("regular"),
-                labelStyle("iconOnly"),
-                tint(ArchiveColors.ink),
-              ]}
-            />
-          </Host>
+              activeOpacity={0.7}
+              className="h-11 w-11 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+            >
+              <ChevronLeft size={20} color={ArchiveColors.ink} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <Text className="font-serif text-lg font-semibold text-ink">
@@ -412,7 +430,7 @@ export default function JoinCodeScreen() {
                 Create your archivist profile
               </Text>
               <Text className="font-sans text-xs text-ink-secondary mt-1">
-                Joined to {invite.childName}’s archive. No child setup required.
+                Joined to {invite.childName}’s keepsake. No setup required.
               </Text>
             </View>
 

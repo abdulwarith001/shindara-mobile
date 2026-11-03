@@ -4,7 +4,9 @@ import {
   Modal,
   Platform,
   ScrollView,
+  StatusBar as RNStatusBar,
   Text,
+  TouchableOpacity,
   View,
 } from "react-native";
 import { Button as SwiftUIButton, Host } from "@expo/ui/swift-ui";
@@ -16,6 +18,8 @@ import {
   labelStyle,
   tint,
 } from "@expo/ui/swift-ui/modifiers";
+import { Check, X } from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ArchiveColors } from "../../constants/theme";
 import { MomentItem } from "../../data/types";
 import { AppInput, triggerHaptic } from "../ui";
@@ -49,6 +53,8 @@ export function EditMomentModal({
   textBody,
   setTextBody,
 }: EditMomentModalProps) {
+  const insets = useSafeAreaInsets();
+
   return (
     <Modal
       visible={Boolean(moment)}
@@ -60,47 +66,79 @@ export function EditMomentModal({
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1 bg-canvas"
       >
-        <View className="flex-row items-center justify-between px-5 pt-4 pb-2">
-          {/* Liquid Glass Cancel (xmark) */}
+        <View
+          style={{
+            paddingTop:
+              Platform.OS === "android"
+                ? Math.max(insets.top, RNStatusBar.currentHeight ?? 0, 44) + 12
+                : 16,
+          }}
+          className="flex-row items-center justify-between px-5 pb-2"
+        >
+          {/* Cancel Button */}
           <View style={{ width: 40, height: 40 }}>
-            <Host style={{ width: 40, height: 40 }}>
-              <SwiftUIButton
-                label="Cancel"
-                systemImage="xmark"
+            {Platform.OS === "ios" ? (
+              <Host style={{ width: 40, height: 40 }}>
+                <SwiftUIButton
+                  label="Cancel"
+                  systemImage="xmark"
+                  onPress={() => {
+                    triggerHaptic("light");
+                    onClose();
+                  }}
+                  modifiers={[
+                    buttonStyle("glass"),
+                    buttonBorderShape("circle"),
+                    controlSize("regular"),
+                    labelStyle("iconOnly"),
+                    tint(ArchiveColors.inkSecondary),
+                  ]}
+                />
+              </Host>
+            ) : (
+              <TouchableOpacity
                 onPress={() => {
                   triggerHaptic("light");
                   onClose();
                 }}
-                modifiers={[
-                  buttonStyle("glass"),
-                  buttonBorderShape("circle"),
-                  controlSize("regular"),
-                  labelStyle("iconOnly"),
-                  tint(ArchiveColors.inkSecondary),
-                ]}
-              />
-            </Host>
+                activeOpacity={0.7}
+                className="h-10 w-10 items-center justify-center rounded-full bg-sand/80 active:opacity-70"
+              >
+                <X size={18} color={ArchiveColors.inkSecondary} />
+              </TouchableOpacity>
+            )}
           </View>
 
           <Text className="font-serif text-lg text-ink">Edit Moment</Text>
 
-          {/* Liquid Glass Save (checkmark) */}
+          {/* Save Button */}
           <View style={{ width: 40, height: 40 }}>
-            <Host style={{ width: 40, height: 40 }}>
-              <SwiftUIButton
-                label="Save"
-                systemImage="checkmark"
+            {Platform.OS === "ios" ? (
+              <Host style={{ width: 40, height: 40 }}>
+                <SwiftUIButton
+                  label="Save"
+                  systemImage="checkmark"
+                  onPress={onSave}
+                  modifiers={[
+                    buttonStyle("glass"),
+                    buttonBorderShape("circle"),
+                    controlSize("regular"),
+                    labelStyle("iconOnly"),
+                    tint(ArchiveColors.ochre),
+                    ...(isSaving ? [disabled(true)] : []),
+                  ]}
+                />
+              </Host>
+            ) : (
+              <TouchableOpacity
                 onPress={onSave}
-                modifiers={[
-                  buttonStyle("glass"),
-                  buttonBorderShape("circle"),
-                  controlSize("regular"),
-                  labelStyle("iconOnly"),
-                  tint(ArchiveColors.ochre),
-                  ...(isSaving ? [disabled(true)] : []),
-                ]}
-              />
-            </Host>
+                disabled={isSaving}
+                activeOpacity={0.7}
+                className="h-10 w-10 items-center justify-center rounded-full bg-ochre/20 active:opacity-70"
+              >
+                <Check size={18} color={ArchiveColors.ochre} />
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 

@@ -156,7 +156,13 @@ export function VaultLockOverlay() {
       {/* Unlock Action Button */}
       <View className="w-full items-center pb-8">
         <AppButton
-          label={isAuthenticating ? "Authenticating..." : "Unlock with Face ID"}
+          label={
+            isAuthenticating
+              ? "Authenticating..."
+              : Platform.OS === "ios"
+                ? "Unlock with Face ID"
+                : "Unlock with Biometrics"
+          }
           variant="primary"
           size="lg"
           shiny
