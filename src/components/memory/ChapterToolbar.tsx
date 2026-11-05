@@ -69,7 +69,7 @@ export function ChapterToolbar({
       ) : currentLeafType === "moment" ? (
         <View className="flex-row items-center">
           <Text className="font-mono-medium text-xs uppercase tracking-wider text-ink-muted">
-            Leaf {currentPageIndex} of {totalMomentsCount}
+            Moment {currentPageIndex} of {totalMomentsCount}
           </Text>
         </View>
       ) : (

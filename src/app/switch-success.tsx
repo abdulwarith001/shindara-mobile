@@ -174,7 +174,7 @@ export default function SwitchSuccessScreen() {
             Switched to {child?.firstName || "Keepsake"}
           </Text>
           <Text className="mt-2 text-center font-sans text-sm text-ink-secondary leading-relaxed px-4">
-            You are now viewing memories, voice recordings, and chapters for{" "}
+            You are now viewing chapters, moments, and voice notes for{" "}
             <Text className="font-semibold text-ink">
               {child?.firstName ? `${child.firstName}’s keepsake` : "this keepsake"}
             </Text>.
@@ -187,7 +187,7 @@ export default function SwitchSuccessScreen() {
           className="w-full mt-10"
         >
           <AppButton
-            label={`Open ${child?.firstName || "Child"}’s Archive`}
+            label={`Open ${child?.firstName || "Keepsake"}’s Keepsake`}
             variant="primary"
             size="lg"
             shiny

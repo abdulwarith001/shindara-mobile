@@ -52,7 +52,7 @@ import {
 } from "../../slices/inviteApiSlice";
 import { RootState } from "../../store/store";
 
-type RoleOption = "Mother" | "Father" | "Guardian";
+type RoleOption = string;
 
 export default function JoinCodeScreen() {
   const insets = useSafeAreaInsets();
@@ -99,13 +99,37 @@ export default function JoinCodeScreen() {
   const [emailError, setEmailError] = useState("");
   const [passwordError, setPasswordError] = useState("");
 
+  const roleOptions = useMemo(() => {
+    const relType = invite?.relationshipType || "child";
+    if (relType === "partner") {
+      return ["Girlfriend", "Boyfriend", "Wife", "Husband", "Fiancée", "Fiancé", "Partner"];
+    }
+    if (relType === "friend") {
+      return ["Best Friend", "Close Friend", "Friend"];
+    }
+    return ["Mother", "Father", "Guardian", "Family"];
+  }, [invite?.relationshipType]);
+
+  useEffect(() => {
+    if (!invite) return;
+    if (invite.suggestedRoleLabel) {
+      setNewRole(invite.suggestedRoleLabel);
+    } else if (invite.relationshipType === "partner") {
+      setNewRole("Girlfriend");
+    } else if (invite.relationshipType === "friend") {
+      setNewRole("Best Friend");
+    } else {
+      setNewRole("Mother");
+    }
+  }, [invite]);
+
   // 1. Accept as Existing Logged-In User
   const handleAcceptExisting = async () => {
     if (!invite) return;
     triggerHaptic("medium");
 
     try {
-      await claimInviteExisting({ code: rawCode }).unwrap();
+      await claimInviteExisting({ code: rawCode, roleLabel: newRole }).unwrap();
       triggerHaptic("success");
       router.replace("/switch-success");
     } catch (err: any) {
@@ -404,21 +428,64 @@ export default function JoinCodeScreen() {
 
               <View className="flex-1">
                 <Text className="font-serif text-xl font-bold text-ink">
-                  {invite.childName}’s Archive
+                  {invite.relationshipType === "partner"
+                    ? `Your Shared Keepsake with ${invite.inviterName}`
+                    : `${invite.childName}’s Archive`}
                 </Text>
                 <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                  Born {birthYear}
+                  {invite.relationshipType === "partner"
+                    ? `Together since ${birthYear}`
+                    : invite.relationshipType === "friend"
+                    ? `Friends since ${birthYear}`
+                    : `Born ${birthYear}`}
                 </Text>
 
                 <View className="mt-2 flex-row items-center gap-2">
                   <View className="rounded-full bg-sand px-2.5 py-0.5 border border-sand-border">
                     <Text className="font-mono text-[10px] text-[#A26D23] font-semibold">
-                      {invite.role}
+                      {invite.suggestedRoleLabel || invite.role}
                     </Text>
                   </View>
                 </View>
               </View>
             </View>
+
+            {/* Role selector for existing logged-in users before accepting */}
+            {!isNewUserFlow && (
+              <View className="mt-4 pt-4 border-t border-sand-border/70">
+                <Text className="mb-2 font-mono text-[10px] uppercase tracking-wider text-ink-secondary">
+                  Your Role in This Keepsake
+                </Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {roleOptions.map((r) => {
+                    const isSelected = newRole === r;
+                    return (
+                      <TouchableOpacity
+                        key={r}
+                        activeOpacity={0.7}
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setNewRole(r);
+                        }}
+                        className={`px-3.5 py-2 rounded-2xl border ${
+                          isSelected
+                            ? "border-gold bg-gold/15"
+                            : "border-sand-border bg-canvas"
+                        }`}
+                      >
+                        <Text
+                          className={`font-sans text-xs font-semibold ${
+                            isSelected ? "text-[#A26D23]" : "text-ink"
+                          }`}
+                        >
+                          {r}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
           </View>
         )}
 
@@ -493,10 +560,12 @@ export default function JoinCodeScreen() {
 
             {/* Role Selection */}
             <Text className="mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
-              Your Role for {invite.childName}
+              {invite.relationshipType === "partner"
+                ? `Your Role with ${invite.inviterName}`
+                : `Your Role for ${invite.childName}`}
             </Text>
-            <View className="flex-row gap-2 mb-6">
-              {(["Mother", "Father", "Guardian"] as const).map((r) => {
+            <View className="flex-row flex-wrap gap-2 mb-6">
+              {roleOptions.map((r) => {
                 const isSelected = newRole === r;
                 return (
                   <TouchableOpacity
@@ -506,7 +575,7 @@ export default function JoinCodeScreen() {
                       triggerHaptic("selection");
                       setNewRole(r);
                     }}
-                    className={`flex-1 items-center justify-center py-3 rounded-2xl border ${
+                    className={`px-4 py-3 rounded-2xl border ${
                       isSelected
                         ? "border-gold bg-gold/15"
                         : "border-sand-border bg-surface"

@@ -55,9 +55,15 @@ import {
   triggerHaptic,
 } from "../../components/ui";
 import { ArchiveColors } from "../../constants/theme";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { RootState } from "../../store/store";
 import { getChildPronouns, MomentKind, MemoryNode } from "../../data/types";
+import {
+  enqueueOutboxItems,
+  OfflineOutboxItem,
+  PendingOfflineChapter,
+} from "../../slices/offlineOutboxSlice";
+import { persistOfflineMediaFile } from "../../services/OfflineOutbox";
 import {
   DEFAULT_MEDIA_LIMITS,
   validatePhotoLimit,
@@ -413,7 +419,7 @@ function RealAudioVoiceCard({
             </View>
             <View>
               <Text className="font-serif text-base text-ink">
-                {possessivePronoun} Voice Recorded
+                Voice Note Recorded
               </Text>
               <Text className="font-mono text-xs text-ink-muted">
                 0:{String(duration).padStart(2, "0")} duration
@@ -546,9 +552,7 @@ function RealAudioVoiceCard({
       </View>
 
       <Text className="mt-3.5 font-serif text-lg text-ink">
-        {isRecording
-          ? `Recording ${childName}’s voice...`
-          : `Record ${childName}’s Voice`}
+        {isRecording ? "Recording voice note..." : "Record a Voice Note"}
       </Text>
 
       {/* Live Animated Rolling Waveform while Recording */}
@@ -621,8 +625,12 @@ function formatDateTitle(date: Date): string {
 export default function CaptureScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const dispatch = useDispatch();
   const params = useLocalSearchParams<{ memoryId?: string }>();
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const isOnline = useSelector(
+    (state: RootState) => state.offlineOutbox.isOnline
+  );
   const isViewer =
     child?.userAccessRole === "viewer" || child?.isReadOnly === true;
   const { data: memoriesData, isLoading: isLoadingNodes } = useGetMemoriesQuery(
@@ -655,10 +663,13 @@ export default function CaptureScreen() {
   const [selectedMemoryId, setSelectedMemoryId] = useState<string>(
     params.memoryId || ""
   );
+  const [pendingCustomChapter, setPendingCustomChapter] =
+    useState<PendingOfflineChapter | null>(null);
 
   useEffect(() => {
     if (params.memoryId) {
       setSelectedMemoryId(params.memoryId);
+      setPendingCustomChapter(null);
     }
   }, [params.memoryId]);
   const [momentKind, setMomentKind] = useState<MomentKind>("quote");
@@ -743,6 +754,7 @@ export default function CaptureScreen() {
     mimeType?: string,
     fileName?: string,
   ) => {
+    if (!isOnline) return;
     setPickedPhotos((prev) =>
       prev.map((p) =>
         p.id === photoId ? { ...p, isUploading: true, uploadError: null } : p,
@@ -798,8 +810,12 @@ export default function CaptureScreen() {
       deleteMedia({ fileKey: uploadedAudio.fileKey }).catch(() => {});
     }
     setUploadedAudio(null);
-    setIsUploadingAudio(true);
     setAudioUploadError(null);
+    if (!isOnline) {
+      setIsUploadingAudio(false);
+      return;
+    }
+    setIsUploadingAudio(true);
     try {
       const res = await uploadAudioToR2({
         fileUri: uri,
@@ -829,8 +845,12 @@ export default function CaptureScreen() {
       deleteMedia({ fileKey: uploadedImage.fileKey }).catch(() => {});
     }
     setUploadedImage(null);
-    setIsUploadingImage(true);
     setImageUploadError(null);
+    if (!isOnline) {
+      setIsUploadingImage(false);
+      return;
+    }
+    setIsUploadingImage(true);
     try {
       const res = await uploadPhotoToR2({
         fileUri: uri,
@@ -861,8 +881,12 @@ export default function CaptureScreen() {
       deleteMedia({ fileKey: uploadedVideo.fileKey }).catch(() => {});
     }
     setUploadedVideo(null);
-    setIsUploadingVideo(true);
     setVideoUploadError(null);
+    if (!isOnline) {
+      setIsUploadingVideo(false);
+      return;
+    }
+    setIsUploadingVideo(true);
     try {
       const res = await uploadVideoToR2({
         fileUri: uri,
@@ -961,9 +985,19 @@ export default function CaptureScreen() {
     [child?.gender],
   );
 
-  const childName = child?.firstName || "Child";
+  const childName = child?.firstName || "Keepsake";
+  const relationshipType = child?.relationshipType || "child";
 
   const todayDateTitle = useMemo(() => formatDateTitle(new Date()), []);
+
+  const existingTodayDateChapter = useMemo(
+    () =>
+      nodes.find(
+        (n: MemoryNode) =>
+          n.title.trim().toLowerCase() === todayDateTitle.trim().toLowerCase()
+      ) ?? null,
+    [nodes, todayDateTitle]
+  );
 
   const selectedMemory = useMemo(
     () => nodes.find((n: MemoryNode) => n._id === selectedMemoryId) ?? null,
@@ -971,11 +1005,14 @@ export default function CaptureScreen() {
   );
 
   const filteredNodes = useMemo(() => {
-    if (!searchQuery.trim()) return nodes;
-    return nodes.filter((n: MemoryNode) =>
+    const baseList = existingTodayDateChapter
+      ? nodes.filter((n: MemoryNode) => n._id !== existingTodayDateChapter._id)
+      : nodes;
+    if (!searchQuery.trim()) return baseList;
+    return baseList.filter((n: MemoryNode) =>
       n.title.toLowerCase().includes(searchQuery.toLowerCase().trim()),
     );
-  }, [nodes, searchQuery]);
+  }, [nodes, searchQuery, existingTodayDateChapter]);
 
   const handlePickImageFromLibrary = async () => {
     try {
@@ -1153,18 +1190,18 @@ export default function CaptureScreen() {
   const handleCreateMemoryFromSheet = async () => {
     if (!newMemoryTitle.trim() || !child?._id) return;
     triggerHaptic("medium");
-    try {
-      const occurredAt = new Date(
-        Date.UTC(
-          newMemoryDate.year,
-          newMemoryDate.monthIndex,
-          newMemoryDate.day,
-          12,
-          0,
-          0,
-        ),
-      ).toISOString();
+    const occurredAt = new Date(
+      Date.UTC(
+        newMemoryDate.year,
+        newMemoryDate.monthIndex,
+        newMemoryDate.day,
+        12,
+        0,
+        0,
+      ),
+    ).toISOString();
 
+    try {
       const created = await createMemory({
         childId: child._id,
         title: newMemoryTitle.trim(),
@@ -1173,18 +1210,28 @@ export default function CaptureScreen() {
       }).unwrap();
 
       setSelectedMemoryId(created._id);
+      setPendingCustomChapter(null);
       setNewMemoryTitle("");
       setNewMemoryLocation("");
       setShowDatePicker(false);
       setIsCreatingNewInSheet(false);
       setIsBottomSheetOpen(false);
-    } catch (err: any) {
-      Alert.alert(
-        "Could Not Create Chapter",
-        err?.data?.message ||
-          err?.message ||
-          "Please check your network and try again.",
-      );
+    } catch {
+      // Offline fallback: stage custom chapter locally so user can still capture into it offline
+      const offlineChapter: PendingOfflineChapter = {
+        tempId: `offline_chapter_${Date.now()}`,
+        title: newMemoryTitle.trim(),
+        locationName: newMemoryLocation.trim() || undefined,
+        occurredAt,
+      };
+      setSelectedMemoryId("");
+      setPendingCustomChapter(offlineChapter);
+      setNewMemoryTitle("");
+      setNewMemoryLocation("");
+      setShowDatePicker(false);
+      setIsCreatingNewInSheet(false);
+      setIsBottomSheetOpen(false);
+      triggerHaptic("success");
     }
   };
 
@@ -1208,18 +1255,15 @@ export default function CaptureScreen() {
   const isSaveDisabled = useMemo(() => {
     if (isMediaUploadingActive) return true;
     if (momentKind === "quote") return !verbatimQuote.trim();
-    if (momentKind === "audio") return !pickedAudioUri || !!audioUploadError;
+    if (momentKind === "audio") return !pickedAudioUri;
     if (momentKind === "image") {
       if (pickedPhotos.length === 0 && !pickedImageUri) return true;
       if (pickedPhotos.length > 0) {
-        return (
-          pickedPhotos.some((p) => p.isUploading) ||
-          pickedPhotos.some((p) => !!p.uploadError)
-        );
+        return pickedPhotos.some((p) => p.isUploading);
       }
-      return !!imageUploadError;
+      return false;
     }
-    if (momentKind === "video") return !pickedVideoUri || !!videoUploadError;
+    if (momentKind === "video") return !pickedVideoUri;
     if (momentKind === "text") return !textBody.trim();
     return false;
   }, [
@@ -1227,14 +1271,218 @@ export default function CaptureScreen() {
     momentKind,
     verbatimQuote,
     pickedAudioUri,
-    audioUploadError,
     pickedPhotos,
     pickedImageUri,
-    imageUploadError,
     pickedVideoUri,
-    videoUploadError,
     textBody,
   ]);
+
+  const resetCaptureForm = () => {
+    setVerbatimQuote("");
+    setQuoteContext("");
+    setTextBody("");
+    setPickedPhotos([]);
+    setFocusedPhotoIndex(0);
+    setPickedImageUri(null);
+    setPickedImageWidth(undefined);
+    setPickedImageHeight(undefined);
+    setPickedImageSize(undefined);
+    setPickedImageCaption("");
+    setPickedVideoUri(null);
+    setPickedVideoDuration(undefined);
+    setPickedVideoSize(undefined);
+    setPickedVideoCaption("");
+    setPickedAudioUri(null);
+    setPickedAudioDuration(undefined);
+    setPickedAudioPeaks(undefined);
+    setPickedAudioContext("");
+    setUploadedAudio(null);
+    setIsUploadingAudio(false);
+    setAudioUploadError(null);
+    setUploadedImage(null);
+    setIsUploadingImage(false);
+    setImageUploadError(null);
+    setUploadedVideo(null);
+    setIsUploadingVideo(false);
+    setVideoUploadError(null);
+  };
+
+  const enqueueMomentOffline = async (
+    resolvedMemoryId?: string,
+    resolvedChapterTitle?: string
+  ) => {
+    if (!child?._id) return;
+    const nowIso = new Date().toISOString();
+    const fallbackDateTitle = formatDateTitle(new Date());
+    const effectiveMemoryId =
+      resolvedMemoryId ||
+      (!pendingCustomChapter && existingTodayDateChapter
+        ? existingTodayDateChapter._id
+        : undefined);
+    const pendingChapterPayload: PendingOfflineChapter | undefined =
+      effectiveMemoryId
+        ? undefined
+        : pendingCustomChapter || {
+            tempId: `offline_auto_${child._id}_${fallbackDateTitle.replace(/\s+/g, "_")}`,
+            title: fallbackDateTitle,
+            occurredAt: nowIso,
+          };
+
+    const finalChapterTitle =
+      resolvedChapterTitle ||
+      selectedMemory?.title ||
+      (!pendingCustomChapter && existingTodayDateChapter?.title) ||
+      pendingChapterPayload?.title ||
+      fallbackDateTitle;
+
+    const queuedItems: OfflineOutboxItem[] = [];
+
+    if (momentKind === "image") {
+      const photosList =
+        pickedPhotos.length > 0
+          ? pickedPhotos
+          : pickedImageUri
+          ? [
+              {
+                id: "single",
+                uri: pickedImageUri,
+                fileSize: pickedImageSize,
+                width: pickedImageWidth,
+                height: pickedImageHeight,
+                mimeType: "image/jpeg",
+                fileName: "photo.jpg",
+              },
+            ]
+          : [];
+
+      for (let i = 0; i < photosList.length; i++) {
+        const p = photosList[i];
+        const itemId = `outbox_${Date.now()}_${i}_${Math.random()
+          .toString(36)
+          .slice(2, 7)}`;
+        const durableUri = await persistOfflineMediaFile(
+          p.uri,
+          itemId,
+          "jpg"
+        );
+        queuedItems.push({
+          id: itemId,
+          childId: child._id,
+          childName,
+          memoryId: effectiveMemoryId || undefined,
+          pendingChapter: pendingChapterPayload,
+          chapterTitle: finalChapterTitle,
+          kind: "image",
+          caption: pickedImageCaption.trim() || undefined,
+          localMediaUri: durableUri,
+          mediaSizeBytes: p.fileSize,
+          mediaMimeType: p.mimeType || "image/jpeg",
+          mediaFileName: p.fileName || "photo.jpg",
+          mediaWidth: p.width,
+          mediaHeight: p.height,
+          occurredAt: nowIso,
+          createdAt: nowIso,
+          status: "pending",
+          stageLabel: "Waiting for network",
+          retryCount: 0,
+        });
+      }
+    } else if (momentKind === "audio") {
+      const itemId = `outbox_${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+      const durableUri = await persistOfflineMediaFile(
+        pickedAudioUri,
+        itemId,
+        "m4a"
+      );
+      queuedItems.push({
+        id: itemId,
+        childId: child._id,
+        childName,
+        memoryId: effectiveMemoryId || undefined,
+        pendingChapter: pendingChapterPayload,
+        chapterTitle: finalChapterTitle,
+        kind: "audio",
+        caption: pickedAudioContext.trim() || undefined,
+        quoteContext: pickedAudioContext.trim() || undefined,
+        audioDurationSeconds: pickedAudioDuration || 1,
+        waveformPeaks: pickedAudioPeaks,
+        localMediaUri: durableUri,
+        occurredAt: nowIso,
+        createdAt: nowIso,
+        status: "pending",
+        stageLabel: "Waiting for network",
+        retryCount: 0,
+      });
+    } else if (momentKind === "video") {
+      const itemId = `outbox_${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+      const durableUri = await persistOfflineMediaFile(
+        pickedVideoUri,
+        itemId,
+        "mp4"
+      );
+      queuedItems.push({
+        id: itemId,
+        childId: child._id,
+        childName,
+        memoryId: effectiveMemoryId || undefined,
+        pendingChapter: pendingChapterPayload,
+        chapterTitle: finalChapterTitle,
+        kind: "video",
+        caption: pickedVideoCaption.trim() || undefined,
+        audioDurationSeconds: pickedVideoDuration || 1,
+        localMediaUri: durableUri,
+        mediaSizeBytes: pickedVideoSize,
+        occurredAt: nowIso,
+        createdAt: nowIso,
+        status: "pending",
+        stageLabel: "Waiting for network",
+        retryCount: 0,
+      });
+    } else {
+      const itemId = `outbox_${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+      queuedItems.push({
+        id: itemId,
+        childId: child._id,
+        childName,
+        memoryId: effectiveMemoryId || undefined,
+        pendingChapter: pendingChapterPayload,
+        chapterTitle: finalChapterTitle,
+        kind: momentKind,
+        verbatimQuote:
+          momentKind === "quote" ? verbatimQuote.trim() : undefined,
+        quoteContext:
+          momentKind === "quote"
+            ? quoteContext.trim() || undefined
+            : undefined,
+        textBody: momentKind === "text" ? textBody.trim() : undefined,
+        occurredAt: nowIso,
+        createdAt: nowIso,
+        status: "pending",
+        stageLabel: "Waiting for network",
+        retryCount: 0,
+      });
+    }
+
+    dispatch(enqueueOutboxItems(queuedItems));
+    triggerHaptic("success");
+    resetCaptureForm();
+
+    router.push({
+      pathname: "/moment-success",
+      params: {
+        memoryId: effectiveMemoryId || pendingChapterPayload?.tempId || "",
+        kind: momentKind,
+        chapterTitle: finalChapterTitle,
+        queuedOffline: "1",
+      },
+    });
+  };
 
   const handleSaveMoment = async () => {
     if (
@@ -1245,53 +1493,54 @@ export default function CaptureScreen() {
     )
       return;
 
-    let targetMemoryId = selectedMemoryId;
-    let targetChapterTitle = selectedMemory?.title;
+    if (!child?._id) {
+      Alert.alert(
+        "Keepsake Required",
+        "Please select a keepsake before preserving moments."
+      );
+      return;
+    }
 
-    if (!targetMemoryId) {
-      if (!child?._id) {
-        Alert.alert(
-          "Keepsake Required",
-          "Please select a keepsake before preserving memories."
-        );
-        return;
-      }
-      try {
-        const dateTitle = formatDateTitle(new Date());
-        setUploadStatus("Creating chapter for today...");
+    let targetMemoryId =
+      selectedMemoryId ||
+      (!pendingCustomChapter && existingTodayDateChapter
+        ? existingTodayDateChapter._id
+        : "");
+    let targetChapterTitle =
+      selectedMemory?.title ||
+      pendingCustomChapter?.title ||
+      existingTodayDateChapter?.title;
+
+    if (!isOnline) {
+      await enqueueMomentOffline(targetMemoryId || undefined, targetChapterTitle);
+      return;
+    }
+
+    setIsUploading(true);
+
+    try {
+      if (!targetMemoryId) {
+        const chapterTitleToCreate =
+          pendingCustomChapter?.title || formatDateTitle(new Date());
+        const chapterLocationToCreate = pendingCustomChapter?.locationName;
+        const chapterOccurredAt =
+          pendingCustomChapter?.occurredAt || new Date().toISOString();
+
+        setUploadStatus(`Creating chapter “${chapterTitleToCreate}”...`);
         const createdMemory = await createMemory({
           childId: child._id,
-          title: dateTitle,
-          occurredAt: new Date().toISOString(),
+          title: chapterTitleToCreate,
+          locationName: chapterLocationToCreate,
+          occurredAt: chapterOccurredAt,
         }).unwrap();
         targetMemoryId = createdMemory._id;
         targetChapterTitle = createdMemory.title;
-      } catch (err: any) {
-        Alert.alert(
-          "Failed to Create Chapter",
-          err?.data?.message || "Could not automatically create chapter for today."
-        );
-        return;
+        setPendingCustomChapter(null);
       }
-    }
-
-    try {
-      setIsUploading(true);
 
       let mediaResult: ConfirmR2UploadResponse | null = null;
 
       if (momentKind === "audio") {
-        if (isUploadingAudio) {
-          Alert.alert(
-            "Uploading Audio",
-            "Your voice recording is still uploading. Please wait a moment.",
-          );
-          return;
-        }
-        if (audioUploadError) {
-          Alert.alert("Upload Error", audioUploadError);
-          return;
-        }
         mediaResult = uploadedAudio;
         if (!mediaResult && pickedAudioUri) {
           setUploadStatus("Uploading recording...");
@@ -1317,35 +1566,15 @@ export default function CaptureScreen() {
                   fileSize: pickedImageSize,
                   width: pickedImageWidth,
                   height: pickedImageHeight,
+                  mimeType: "image/jpeg",
+                  fileName: "photo.jpg",
+                  uploaded: uploadedImage,
                 },
               ]
             : [];
 
         if (photosToUpload.length === 0) {
           Alert.alert("No Photo Selected", "Please select a photo to preserve.");
-          return;
-        }
-
-        const stillUploading = photosToUpload.filter((p) => p.isUploading);
-        if (stillUploading.length > 0 || isUploadingImage) {
-          Alert.alert(
-            "Uploading Photos",
-            "Photos are still uploading to the archive. Please wait a moment.",
-          );
-          return;
-        }
-
-        const hasUploadError = photosToUpload.filter((p) => p.uploadError);
-        if (hasUploadError.length > 0) {
-          Alert.alert(
-            "Upload Error",
-            hasUploadError[0].uploadError ||
-              "One or more photos failed to upload. Please tap the thumbnail to retry.",
-          );
-          return;
-        }
-        if (imageUploadError && photosToUpload.length === 1) {
-          Alert.alert("Upload Error", imageUploadError);
           return;
         }
 
@@ -1358,15 +1587,15 @@ export default function CaptureScreen() {
           );
 
           let currentResult =
-            photo.uploaded ||
+            (photo as any).uploaded ||
             (photosToUpload.length === 1 && uploadedImage ? uploadedImage : null);
 
           if (!currentResult) {
             currentResult = await uploadPhotoToR2({
               fileUri: photo.uri,
               sizeBytes: photo.fileSize,
-              mimeType: photo.mimeType,
-              fileName: photo.fileName,
+              mimeType: (photo as any).mimeType,
+              fileName: (photo as any).fileName,
               childId: child?._id,
               limits,
               getR2PresignedUrl: (req) => getR2PresignedUrl(req).unwrap(),
@@ -1390,19 +1619,9 @@ export default function CaptureScreen() {
 
         triggerHaptic("success");
         const currentChapterTitle =
-          targetChapterTitle || selectedMemory?.title || "Memory Chapter";
+          targetChapterTitle || selectedMemory?.title || "Chapter";
 
-        // Reset form
-        setPickedPhotos([]);
-        setFocusedPhotoIndex(0);
-        setPickedImageUri(null);
-        setPickedImageWidth(undefined);
-        setPickedImageHeight(undefined);
-        setPickedImageSize(undefined);
-        setPickedImageCaption("");
-        setUploadedImage(null);
-        setIsUploadingImage(false);
-        setImageUploadError(null);
+        resetCaptureForm();
 
         router.push({
           pathname: "/moment-success",
@@ -1414,17 +1633,6 @@ export default function CaptureScreen() {
         });
         return;
       } else if (momentKind === "video") {
-        if (isUploadingVideo) {
-          Alert.alert(
-            "Uploading Video",
-            "Your video is still uploading. Please wait a moment.",
-          );
-          return;
-        }
-        if (videoUploadError) {
-          Alert.alert("Upload Error", videoUploadError);
-          return;
-        }
         mediaResult = uploadedVideo;
         if (!mediaResult && pickedVideoUri) {
           setUploadStatus("Uploading video...");
@@ -1478,36 +1686,10 @@ export default function CaptureScreen() {
 
       triggerHaptic("success");
       const currentChapterTitle =
-        targetChapterTitle || selectedMemory?.title || "Memory Chapter";
+        targetChapterTitle || selectedMemory?.title || "Chapter";
 
-      // Reset form
-      setVerbatimQuote("");
-      setQuoteContext("");
-      setTextBody("");
-      setPickedImageUri(null);
-      setPickedImageWidth(undefined);
-      setPickedImageHeight(undefined);
-      setPickedImageSize(undefined);
-      setPickedImageCaption("");
-      setPickedVideoUri(null);
-      setPickedVideoDuration(undefined);
-      setPickedVideoSize(undefined);
-      setPickedVideoCaption("");
-      setPickedAudioUri(null);
-      setPickedAudioDuration(undefined);
-      setPickedAudioPeaks(undefined);
-      setPickedAudioContext("");
-      setUploadedAudio(null);
-      setIsUploadingAudio(false);
-      setAudioUploadError(null);
-      setUploadedImage(null);
-      setIsUploadingImage(false);
-      setImageUploadError(null);
-      setUploadedVideo(null);
-      setIsUploadingVideo(false);
-      setVideoUploadError(null);
+      resetCaptureForm();
 
-      // Navigate to celebratory success screen with confetti
       router.push({
         pathname: "/moment-success",
         params: {
@@ -1516,14 +1698,9 @@ export default function CaptureScreen() {
           chapterTitle: currentChapterTitle,
         },
       });
-    } catch (err: any) {
-      triggerHaptic("warning");
-      Alert.alert(
-        "Save Failed",
-        err?.data?.message ||
-          err?.message ||
-          "Could not preserve moment to the archive.",
-      );
+    } catch {
+      // Seamlessly queue into Offline Outbox whenever network or upload fails
+      await enqueueMomentOffline(targetMemoryId, targetChapterTitle);
     } finally {
       setIsUploading(false);
       setUploadStatus("");
@@ -1588,12 +1765,30 @@ export default function CaptureScreen() {
                 SAVING TO CHAPTER:
               </Text>
               <Text className="mt-0.5 font-serif text-lg text-ink font-semibold">
-                {selectedMemory ? selectedMemory.title : `New Chapter · ${todayDateTitle}`}
+                {selectedMemory
+                  ? selectedMemory.title
+                  : pendingCustomChapter
+                  ? `${pendingCustomChapter.title}`
+                  : todayDateTitle}
               </Text>
               <Text className="mt-0.5 font-sans text-xs text-ochre">
                 {selectedMemory
-                  ? `${selectedMemory.moments?.length || 0} moments in this chapter`
-                  : "Auto-creates chapter dated today · Tap to change"}
+                  ? `${selectedMemory.moments?.length || 0} ${
+                      (selectedMemory.moments?.length || 0) === 1
+                        ? "moment"
+                        : "moments"
+                    }`
+                  : pendingCustomChapter
+                  ? "Offline chapter"
+                  : existingTodayDateChapter
+                  ? `Today’s chapter · ${
+                      existingTodayDateChapter.moments?.length || 0
+                    } ${
+                      (existingTodayDateChapter.moments?.length || 0) === 1
+                        ? "moment"
+                        : "moments"
+                    }`
+                  : "Today’s chapter · Auto-created"}
               </Text>
             </View>
             <View className="rounded-full bg-sand px-3 py-1.5 flex-row items-center">
@@ -1613,7 +1808,7 @@ export default function CaptureScreen() {
               { id: "quote" as const, label: "Quote", icon: Quote },
               {
                 id: "audio" as const,
-                label: `${pronouns.possessiveCapitalized} Voice`,
+                label: "Voice Note",
                 icon: Mic,
               },
               { id: "image" as const, label: "Photo", icon: Camera },
@@ -1661,11 +1856,25 @@ export default function CaptureScreen() {
           {momentKind === "quote" ? (
             <View className="mb-5">
               <AppInput
-                label={`WHAT DID ${childName.toUpperCase()} SAY?`}
+                label={
+                  relationshipType === "self"
+                    ? "PERSONAL QUOTE OR REFLECTION"
+                    : relationshipType === "partner" || relationshipType === "friend"
+                    ? "MEMORABLE QUOTE OR WORDS"
+                    : `WHAT DID ${childName.toUpperCase()} SAY?`
+                }
                 inputStyle="editorial"
                 value={verbatimQuote}
                 onChangeText={setVerbatimQuote}
-                placeholder="e.g., Pink cold clouds!"
+                placeholder={
+                  relationshipType === "partner"
+                    ? "e.g., Meet me under the streetlights at 8"
+                    : relationshipType === "friend"
+                    ? "e.g., We are definitely getting lost"
+                    : relationshipType === "self"
+                    ? "e.g., Peace begins when expectation ends"
+                    : "e.g., Pink cold clouds!"
+                }
                 autoFocus
                 containerClassName="mb-4"
               />
@@ -1673,7 +1882,15 @@ export default function CaptureScreen() {
                 label="CONTEXT (OPTIONAL)"
                 value={quoteContext}
                 onChangeText={setQuoteContext}
-                placeholder="e.g., Holding her strawberry ice cream on the bench"
+                placeholder={
+                  relationshipType === "partner"
+                    ? "e.g., Laughing in the rain after dinner"
+                    : relationshipType === "friend"
+                    ? "e.g., Road trip along the coast"
+                    : relationshipType === "self"
+                    ? "e.g., Morning walk by the water"
+                    : "e.g., Holding her strawberry ice cream on the bench"
+                }
               />
             </View>
           ) : null}
@@ -1712,7 +1929,11 @@ export default function CaptureScreen() {
                 label="VOICE NOTE CONTEXT (OPTIONAL)"
                 value={pickedAudioContext}
                 onChangeText={setPickedAudioContext}
-                placeholder={`What was ${childName} talking about?`}
+                placeholder={
+                  relationshipType === "self"
+                    ? "What inspired this voice note?"
+                    : `What is this voice note about?`
+                }
               />
             </View>
           ) : null}
@@ -2047,7 +2268,7 @@ export default function CaptureScreen() {
 
           {/* Action Buttons */}
           <AppButton
-            label="Save Moment to Memory"
+            label="Save Moment to Chapter"
             shiny
             loading={isUploading || isMediaUploadingActive || isCreatingMoment}
             disabled={
@@ -2110,7 +2331,7 @@ export default function CaptureScreen() {
               </Pressable>
             ) : (
               <Text className="font-serif text-2xl text-ink">
-                Select Memory Chapter
+                Select Chapter
               </Text>
             )}
 
@@ -2216,7 +2437,7 @@ export default function CaptureScreen() {
               />
 
               <AppButton
-                label="Back to Memories List"
+                label="Back to Chapters List"
                 variant="secondary"
                 onPress={() => setIsCreatingNewInSheet(false)}
               />
@@ -2229,7 +2450,7 @@ export default function CaptureScreen() {
                 <TextInput
                   value={searchQuery}
                   onChangeText={setSearchQuery}
-                  placeholder="Search memories..."
+                  placeholder="Search chapters..."
                   placeholderTextColor={ArchiveColors.inkMuted}
                   className="ml-2 flex-1 font-sans text-sm text-ink"
                 />
@@ -2239,15 +2460,17 @@ export default function CaptureScreen() {
                 showsVerticalScrollIndicator={false}
                 className="flex-1"
               >
-                {/* Auto-create chapter by date option */}
+                {/* Auto-create or reuse chapter by date option */}
                 <Pressable
                   onPress={() => {
                     triggerHaptic("selection");
                     setSelectedMemoryId("");
+                    setPendingCustomChapter(null);
                     setIsBottomSheetOpen(false);
                   }}
                   className={`mb-2.5 flex-row items-center justify-between rounded-2xl border p-4 ${
-                    !selectedMemoryId
+                    !selectedMemoryId ||
+                    selectedMemoryId === existingTodayDateChapter?._id
                       ? "border-ochre bg-ochre-soft"
                       : "border-stone-line bg-surface"
                   }`}
@@ -2256,21 +2479,32 @@ export default function CaptureScreen() {
                     <View className="flex-row items-center">
                       <Calendar size={15} color={ArchiveColors.ochre} />
                       <Text className="ml-2 font-serif text-base font-semibold text-ink">
-                        New Chapter · {todayDateTitle}
+                        {todayDateTitle}
                       </Text>
                     </View>
                     <Text className="mt-0.5 font-sans text-xs text-ochre">
-                      Automatically creates a new chapter dated today
+                      {existingTodayDateChapter
+                        ? `Today’s chapter · ${
+                            existingTodayDateChapter.moments?.length || 0
+                          } ${
+                            (existingTodayDateChapter.moments?.length || 0) ===
+                            1
+                              ? "moment"
+                              : "moments"
+                          }`
+                        : "Today’s chapter · Auto-created"}
                     </Text>
                   </View>
                   <View
                     className={`h-6 w-6 items-center justify-center rounded-full border ${
-                      !selectedMemoryId
+                      !selectedMemoryId ||
+                      selectedMemoryId === existingTodayDateChapter?._id
                         ? "border-ochre bg-ochre"
                         : "border-stone-line bg-canvas"
                     }`}
                   >
-                    {!selectedMemoryId ? (
+                    {!selectedMemoryId ||
+                    selectedMemoryId === existingTodayDateChapter?._id ? (
                       <Check
                         size={13}
                         color={ArchiveColors.cream}
@@ -2295,6 +2529,7 @@ export default function CaptureScreen() {
                         onPress={() => {
                           triggerHaptic("selection");
                           setSelectedMemoryId(n._id);
+                          setPendingCustomChapter(null);
                           setIsBottomSheetOpen(false);
                         }}
                         className={`mb-2.5 flex-row items-center justify-between rounded-2xl border p-4 ${

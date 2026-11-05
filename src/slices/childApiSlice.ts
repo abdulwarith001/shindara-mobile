@@ -6,6 +6,8 @@ export interface CreateChildPayload {
   firstName: string;
   relationshipType?: RelationshipType;
   gender: ChildGender;
+  subjectRoleLabel?: string;
+  creatorRoleLabel?: string;
   birthDate: {
     year: number;
     monthIndex: number;
@@ -21,6 +23,9 @@ export interface UpdateChildPayload {
   firstName?: string;
   relationshipType?: RelationshipType;
   gender?: ChildGender;
+  subjectRoleLabel?: string;
+  creatorRoleLabel?: string;
+  viewerRoleLabel?: string;
   birthDate?: {
     year: number;
     monthIndex: number;
@@ -40,6 +45,21 @@ export const childApiSlice = apiSlice.injectEndpoints({
       }),
       transformResponse: (response: { data: { children: ChildProfile[] } }) => {
         return response?.data?.children || [];
+      },
+      async onQueryStarted(_, { dispatch, queryFulfilled, getState }) {
+        try {
+          const { data: children } = await queryFulfilled;
+          const state = getState() as any;
+          const currentActive = state?.globalAuth?.activeChild;
+          if (currentActive?._id && Array.isArray(children)) {
+            const matched = children.find((c) => c._id === currentActive._id);
+            if (matched) {
+              dispatch(setActiveChild(matched));
+            }
+          } else if (!currentActive && Array.isArray(children) && children.length > 0) {
+            dispatch(setActiveChild(children[0]));
+          }
+        } catch {}
       },
       providesTags: (result) =>
         result

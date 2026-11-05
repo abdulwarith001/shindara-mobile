@@ -129,7 +129,7 @@ export function ExportHeirloomModal({
                   Digital Heirloom Vault
                 </Text>
                 <Text className="font-sans text-xs text-ink-secondary">
-                  {childName}’s 20-Year Archive
+                  {childName}’s Keepsake Archive
                 </Text>
               </View>
             </View>

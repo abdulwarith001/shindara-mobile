@@ -14,14 +14,16 @@ import Animated, {
 } from "react-native-reanimated";
 import {
   Camera,
+  CloudUpload,
   FileText,
   Film,
   Mic,
   Quote,
   Sparkles,
 } from "lucide-react-native";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { RootState } from "../store/store";
+import { setOutboxModalOpen } from "../slices/offlineOutboxSlice";
 import { AppButton, triggerHaptic } from "../components/ui";
 import { ArchiveColors } from "../constants/theme";
 import { MomentKind } from "../data/types";
@@ -100,16 +102,19 @@ function ConfettiParticle({ index }: { index: number }) {
 export default function MomentSuccessScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const dispatch = useDispatch();
   const params = useLocalSearchParams<{
     memoryId?: string;
     kind?: MomentKind;
     chapterTitle?: string;
+    queuedOffline?: string;
   }>();
 
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
   const childName = child?.firstName || "Child";
   const chapterName = params.chapterTitle || "Chapter";
   const kind = params.kind || "quote";
+  const isQueuedOffline = params.queuedOffline === "1";
 
   const scale = useSharedValue(0.5);
 
@@ -163,6 +168,14 @@ export default function MomentSuccessScreen() {
     }
   };
 
+  const handleOpenPendingUploads = () => {
+    triggerHaptic("selection");
+    router.replace("/(tabs)/home");
+    setTimeout(() => {
+      dispatch(setOutboxModalOpen(true));
+    }, 150);
+  };
+
   const handleCaptureAnother = () => {
     triggerHaptic("light");
     router.replace("/(tabs)/capture");
@@ -189,9 +202,13 @@ export default function MomentSuccessScreen() {
             <KindIcon size={44} color={ArchiveColors.ochre} strokeWidth={2} />
           </View>
 
-          {/* Sparkle Float Badge */}
+          {/* Sparkle or Cloud Badge */}
           <View className="absolute bottom-0 right-0 h-9 w-9 items-center justify-center rounded-full border-2 border-surface bg-ochre shadow-xs">
-            <Sparkles size={16} color="#FFFFFF" />
+            {isQueuedOffline ? (
+              <CloudUpload size={16} color="#FFFFFF" />
+            ) : (
+              <Sparkles size={16} color="#FFFFFF" />
+            )}
           </View>
         </Animated.View>
 
@@ -201,18 +218,29 @@ export default function MomentSuccessScreen() {
           className="items-center px-2"
         >
           <Text className="font-mono text-[11px] uppercase tracking-[1.8px] text-ochre font-semibold mb-1">
-            {kindLabel}
+            {isQueuedOffline ? `${kindLabel} • Offline Outbox` : kindLabel}
           </Text>
 
           <Text className="font-serif text-[32px] leading-[38px] text-ink text-center tracking-tight">
-            Preserved in the Archive
+            {isQueuedOffline ? "Queued for Auto-Sync" : "Saved to Chapter"}
           </Text>
 
           <Text className="mt-3 text-center font-sans text-sm text-ink-secondary leading-relaxed px-4">
-            Safely woven into{" "}
-            <Text className="font-sans-bold text-ink">“{chapterName}”</Text> for{" "}
-            <Text className="font-sans-bold text-ink">{childName}’s</Text>{" "}
-            heirloom collection.
+            {isQueuedOffline ? (
+              <>
+                Safely stored on your device for{" "}
+                <Text className="font-sans-bold text-ink">“{chapterName}”</Text> in{" "}
+                <Text className="font-sans-bold text-ink">{childName}’s</Text>{" "}
+                keepsake. It will upload automatically in the background as soon as you reconnect.
+              </>
+            ) : (
+              <>
+                Safely woven into{" "}
+                <Text className="font-sans-bold text-ink">“{chapterName}”</Text> in{" "}
+                <Text className="font-sans-bold text-ink">{childName}’s</Text>{" "}
+                keepsake.
+              </>
+            )}
           </Text>
         </Animated.View>
 
@@ -222,13 +250,23 @@ export default function MomentSuccessScreen() {
           className="w-full mt-10 gap-3"
         >
           <AppButton
-            label="View in Archive"
+            label="View Chapter"
             variant="primary"
             size="lg"
             shiny
             haptic="success"
             onPress={handleViewArchive}
           />
+
+          {isQueuedOffline && (
+            <AppButton
+              label="View Pending Uploads"
+              variant="secondary"
+              size="lg"
+              haptic="selection"
+              onPress={handleOpenPendingUploads}
+            />
+          )}
 
           <AppButton
             label="Capture Another Moment"

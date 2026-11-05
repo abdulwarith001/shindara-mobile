@@ -15,6 +15,7 @@ import { useRouter } from "expo-router";
 import {
   ChevronDown,
   ChevronRight,
+  CloudUpload,
   Lock,
   LogOut,
   Settings,
@@ -24,10 +25,15 @@ import { useDispatch, useSelector } from "react-redux";
 import { AppButton, triggerHaptic } from "../../components/ui/Button";
 import { ChildSwitcherModal } from "../../components/ChildSwitcherModal";
 import { ArchiveColors } from "../../constants/theme";
-import { ChildProfile } from "../../data/types";
+import {
+  ChildProfile,
+  getKeepsakeBadgeLabel,
+  getViewerRoleInKeepsake,
+} from "../../data/types";
 import { useDeleteSessionMutation } from "../../slices/authApiSlice";
 import { useGetChildrenQuery } from "../../slices/childApiSlice";
 import { setActiveChild } from "../../slices/globalAuthSlice";
+import { setOutboxModalOpen } from "../../slices/offlineOutboxSlice";
 import { RootState } from "../../store/store";
 
 export default function MoreScreen() {
@@ -37,6 +43,9 @@ export default function MoreScreen() {
 
   const user = useSelector((state: RootState) => state.globalAuth.user);
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const outboxItems = useSelector(
+    (state: RootState) => state.offlineOutbox.items
+  );
   const { data: children = [], refetch: refetchChildren } = useGetChildrenQuery();
   const [deleteSession, { isLoading: isSigningOut }] = useDeleteSessionMutation();
 
@@ -55,9 +64,11 @@ export default function MoreScreen() {
     }
   }, [isRefreshing, refetchChildren]);
 
-  const childName = child?.firstName || "Child";
-  const parentName = user?.name || "Parent";
-  const parentRole = user?.roleTitle || (user as any)?.roleLabel || "Parent";
+  const childName = child?.firstName || "Keepsake";
+  const parentName = user?.name || "Archivist";
+  const parentRole = getViewerRoleInKeepsake(child, user);
+  const keepsakeBadge = getKeepsakeBadgeLabel(child);
+  const relType = child?.relationshipType || "child";
 
   // Sign out confirmation
   const handleSignOut = () => {
@@ -187,6 +198,13 @@ export default function MoreScreen() {
           <Text className="mt-2.5 font-serif text-xl font-medium text-ink">
             {childName}
           </Text>
+          {child ? (
+            <View className="mt-1 rounded-full bg-sand/80 px-3 py-0.5 border border-sand-border">
+              <Text className="font-mono text-[10px] uppercase tracking-wider text-ochre font-semibold">
+                {keepsakeBadge}
+              </Text>
+            </View>
+          ) : null}
 
           {/* Switch Keepsake Trigger (iOS Native MenuView / Android Custom Switcher) */}
           <View style={{ marginTop: 10 }}>
@@ -300,10 +318,22 @@ export default function MoreScreen() {
                 </View>
                 <View>
                   <Text className="font-serif text-[15px] font-semibold text-ink">
-                    Collaborators & Family
+                    {relType === "partner"
+                      ? "Partner & Shared Access"
+                      : relType === "friend"
+                      ? "Friends & Shared Access"
+                      : relType === "self"
+                      ? "Trusted Access & Sharing"
+                      : "Co-Parents & Family"}
                   </Text>
                   <Text className="font-sans text-xs text-ink-secondary">
-                    View collaborators or invite family & friends
+                    {relType === "partner"
+                      ? `Invite ${childName} or manage shared keepsake access`
+                      : relType === "friend"
+                      ? `Invite ${childName} or manage shared keepsake access`
+                      : relType === "self"
+                      ? "Invite someone special to view or contribute"
+                      : "View collaborators or invite family & friends"}
                   </Text>
                 </View>
               </View>
@@ -335,6 +365,55 @@ export default function MoreScreen() {
               </View>
 
               <ChevronRight size={17} color="#9C9488" />
+            </TouchableOpacity>
+
+            {/* Pending Offline Uploads */}
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => {
+                triggerHaptic("selection");
+                dispatch(setOutboxModalOpen(true));
+              }}
+              className="flex-row items-center justify-between px-4 py-4"
+            >
+              <View className="flex-row items-center gap-3.5 flex-1 mr-2">
+                <View className="h-9 w-9 items-center justify-center rounded-xl bg-sand/70">
+                  <CloudUpload size={17} color="#C5934B" />
+                </View>
+                <View className="flex-1">
+                  <Text className="font-serif text-[15px] font-semibold text-ink">
+                    Pending Uploads
+                  </Text>
+                  <Text className="font-sans text-xs text-ink-secondary">
+                    {outboxItems.length > 0
+                      ? `${outboxItems.length} offline ${
+                          outboxItems.length === 1 ? "moment" : "moments"
+                        } waiting to sync`
+                      : "All chapters & moments backed up"}
+                  </Text>
+                </View>
+              </View>
+
+              <View className="flex-row items-center gap-2">
+                <View
+                  className={`rounded-full px-2.5 py-0.5 ${
+                    outboxItems.length > 0
+                      ? "bg-ochre-soft border border-ochre/30"
+                      : "bg-emerald-500/10 border border-emerald-500/20"
+                  }`}
+                >
+                  <Text
+                    className={`font-mono text-[10px] font-semibold ${
+                      outboxItems.length > 0 ? "text-ochre" : "text-emerald-700"
+                    }`}
+                  >
+                    {outboxItems.length > 0
+                      ? `${outboxItems.length} Pending`
+                      : "Synced"}
+                  </Text>
+                </View>
+                <ChevronRight size={17} color="#9C9488" />
+              </View>
             </TouchableOpacity>
           </View>
         </View>

@@ -30,6 +30,7 @@ export function ShareMomentModal({
   visible,
   onClose,
   childName,
+  relationshipType = "child",
   childAge,
   dateString,
   authorName,
@@ -184,6 +185,7 @@ export function ShareMomentModal({
             <HeirloomKeepsakeCard
               ref={cardRef}
               childName={childName}
+              relationshipType={relationshipType}
               childAge={childAge}
               dateString={dateString}
               authorName={authorName}

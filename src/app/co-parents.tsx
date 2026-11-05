@@ -61,7 +61,14 @@ import {
 } from "../slices/inviteApiSlice";
 import { useGetChildrenQuery } from "../slices/childApiSlice";
 import { RootState } from "../store/store";
-import { ChildProfile, FamilyInviteRole, FamilyMember, PendingFamilyInvite } from "../data/types";
+import {
+  ChildProfile,
+  FamilyInviteRole,
+  FamilyMember,
+  getKeepsakeBadgeLabel,
+  getViewerRoleInKeepsake,
+  PendingFamilyInvite,
+} from "../data/types";
 
 interface RoleOption {
   role: FamilyInviteRole;
@@ -148,8 +155,17 @@ export default function CoParentsScreen() {
     activeChild ? [activeChild._id] : []
   );
 
-  const activeChildName = activeChild?.firstName || "Keepsake";
-  const parentName = user?.name || "Parent";
+  const activeChildName = currentChild?.firstName || activeChild?.firstName || "Keepsake";
+  const parentName = user?.name || "Archivist";
+  const relationshipType = currentChild?.relationshipType || "child";
+  const viewerRoleLabel = getViewerRoleInKeepsake(currentChild, user);
+
+  const availableInviteRoles = useMemo(() => {
+    if (relationshipType === "partner" || relationshipType === "friend" || relationshipType === "self") {
+      return INVITE_ROLES.filter((r) => r.role !== "beneficiary");
+    }
+    return INVITE_ROLES;
+  }, [relationshipType]);
 
   // Summary of selected children for the CTA row
   const selectedChildSummary = useMemo(() => {
@@ -225,9 +241,16 @@ export default function CoParentsScreen() {
     triggerHaptic("selection");
     try {
       const code = invite?.code || invite?.inviteCode;
+      const shareCopy =
+        relationshipType === "partner"
+          ? `Join ${parentName} on Shindara to co-author our shared partner keepsake:\nhttps://shindara.enigmare.xyz/join/${code}`
+          : relationshipType === "friend"
+          ? `Join ${parentName} on Shindara to co-author our friendship keepsake:\nhttps://shindara.enigmare.xyz/join/${code}`
+          : `Join ${parentName} on Shindara to help preserve ${activeChildName}’s keepsake:\nhttps://shindara.enigmare.xyz/join/${code}`;
+
       await Share.share({
-        message: `Join ${parentName} on Shindara to help preserve ${activeChildName}’s childhood archive:\nhttps://shindara.enigmare.xyz/join/${code}`,
-        title: `Invite to ${activeChildName}’s Archive`,
+        message: shareCopy,
+        title: `Invite to ${activeChildName}’s Keepsake`,
       });
     } catch {
       // User cancelled share
@@ -312,7 +335,11 @@ export default function CoParentsScreen() {
         </View>
 
         <Text className="font-serif text-lg font-semibold text-ink">
-          Collaborators & Family
+          {relationshipType === "partner"
+            ? "Partner & Shared Access"
+            : relationshipType === "friend"
+            ? "Friends & Shared Access"
+            : "Collaborators & Family"}
         </Text>
 
         {canInvite ? (
@@ -419,7 +446,7 @@ export default function CoParentsScreen() {
                       </View>
 
                       <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                        {user.roleTitle || (user as any).roleLabel || "Primary Archivist"} · {user.email}
+                        {viewerRoleLabel} · {user.email}
                       </Text>
                     </View>
                   </View>
@@ -441,8 +468,12 @@ export default function CoParentsScreen() {
             ) : null}
 
             {otherContributors.map((contributor: any) => {
-              const contributorName = contributor.name || "Co-Parent";
-              const contributorRole = contributor.roleLabel || "Co-Parent";
+              const contributorId = contributor._id ? String(contributor._id) : "";
+              const contributorName = contributor.name || "Collaborator";
+              const perKeepsakeRole =
+                contributorId && currentChild?.memberRoleLabels?.[contributorId];
+              const contributorRole =
+                perKeepsakeRole || contributor.roleLabel || "Collaborator";
               const contributorAvatar = contributor.avatarUrl || contributor.avatarUri;
 
               return (
@@ -506,8 +537,9 @@ export default function CoParentsScreen() {
         </View>
 
         {/* ============================================================== */}
-        {/* 1B. HEIRLOOM BENEFICIARY (HANDOVER RECIPIENT)                 */}
+        {/* 1B. HEIRLOOM BENEFICIARY (HANDOVER RECIPIENT - CHILD ONLY)     */}
         {/* ============================================================== */}
+        {relationshipType === "child" && (
         <View className="mb-6">
           <Text className="mb-3 font-mono text-xs uppercase tracking-wider text-ink-secondary px-1">
             Handover Recipient (Beneficiary)
@@ -588,6 +620,7 @@ export default function CoParentsScreen() {
             </View>
           )}
         </View>
+        )}
 
         {/* ============================================================== */}
         {/* 2. PENDING INVITATIONS                                         */}
@@ -834,7 +867,7 @@ export default function CoParentsScreen() {
                 </Text>
 
                 <View className="gap-2.5">
-                  {INVITE_ROLES.map((roleOpt) => {
+                  {availableInviteRoles.map((roleOpt) => {
                     const isSelected = selectedRole === roleOpt.role;
 
                     return (
@@ -1039,18 +1072,7 @@ export default function CoParentsScreen() {
                             numberOfLines={1}
                             className="font-mono text-[10px] text-ink-muted text-center mt-0.5"
                           >
-                            {child.relationshipType === "partner"
-                              ? child.gender === "boy" || child.gender === "male"
-                                ? "Partner"
-                                : "Partner"
-                              : child.relationshipType === "friend"
-                              ? "Close Friend"
-                              : child.relationshipType === "self"
-                              ? "Personal"
-                              : child.gender === "boy" || child.gender === "male"
-                              ? "Son"
-                              : "Daughter"}{" "}
-                            · {child.birthDate.year}
+                            {getKeepsakeBadgeLabel(child)} · {child.birthDate.year}
                           </Text>
                         </TouchableOpacity>
                       );

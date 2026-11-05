@@ -28,13 +28,12 @@ export function formatMomentDate(occurredAt?: string, createdAt?: string) {
   });
 }
 
-export function MomentNovelLeaf({
+export const MomentNovelLeaf = React.memo(function MomentNovelLeaf({
   moment,
   screenWidth,
   screenHeight,
   bottomInset,
   possessiveCapitalizedPronoun,
-  refreshControl,
   onPressPhoto,
 }: MomentNovelLeafProps) {
   const mediaSourceUri = moment.mediaUrl || moment.mediaUri;
@@ -42,20 +41,28 @@ export function MomentNovelLeaf({
 
   const kindLabel =
     moment.kind === "image"
-      ? "Photo Leaf"
+      ? "Photo Moment"
       : moment.kind === "video"
-      ? "Video Leaf"
+      ? "Video Moment"
       : moment.kind === "audio"
-      ? `${possessiveCapitalizedPronoun} Voice`
+      ? "Voice Note"
       : moment.kind === "quote"
       ? "Verbatim Quote"
-      : "Story Leaf";
+      : "Story Moment";
+
+  const authorBadge = moment.capturedBy?.name
+    ? `By ${moment.capturedBy.name}${
+        moment.capturedBy.roleTitle ? ` · ${moment.capturedBy.roleTitle}` : ""
+      }`
+    : null;
 
   return (
     <View style={{ width: screenWidth }} className="flex-1 px-6 justify-between">
       <ScrollView
         showsVerticalScrollIndicator={false}
-        refreshControl={refreshControl}
+        directionalLockEnabled
+        bounces={moment.kind === "text"}
+        alwaysBounceVertical={false}
         contentContainerStyle={{
           flexGrow: 1,
           paddingBottom: bottomInset + 68,
@@ -68,11 +75,21 @@ export function MomentNovelLeaf({
               {kindLabel}
             </Text>
           </View>
-          {dateStr ? (
-            <Text className="font-mono text-[11px] text-ink-muted">
-              {dateStr}
-            </Text>
-          ) : null}
+          <View className="flex-row items-center gap-1.5">
+            {authorBadge ? (
+              <Text className="font-sans text-[11px] text-ink-secondary">
+                {authorBadge}
+              </Text>
+            ) : null}
+            {authorBadge && dateStr ? (
+              <Text className="font-sans text-[11px] text-ink-muted">·</Text>
+            ) : null}
+            {dateStr ? (
+              <Text className="font-mono text-[11px] text-ink-muted">
+                {dateStr}
+              </Text>
+            ) : null}
+          </View>
         </View>
 
         {/* Leaf Body: Photo */}
@@ -169,10 +186,12 @@ export function MomentNovelLeaf({
               </View>
 
               <Text className="font-serif text-2xl text-ink text-center mb-1">
-                {possessiveCapitalizedPronoun} Voice Capsule
+                Voice Capsule
               </Text>
               <Text className="font-sans text-xs text-ink-secondary text-center mb-4">
-                Heirloom Sound Recording{dateStr ? ` · ${dateStr}` : ""}
+                {authorBadge
+                  ? `${authorBadge}${dateStr ? ` · ${dateStr}` : ""}`
+                  : `Heirloom Sound Recording${dateStr ? ` · ${dateStr}` : ""}`}
               </Text>
 
               {moment.quoteContext || moment.caption ? (
@@ -213,5 +232,5 @@ export function MomentNovelLeaf({
       </ScrollView>
     </View>
   );
-}
+});
 

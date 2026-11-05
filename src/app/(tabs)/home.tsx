@@ -16,6 +16,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CloudOff,
+  CloudUpload,
   Film,
   Layers,
   Link2,
@@ -47,13 +49,14 @@ import { AppButton, MemoryCardSkeleton, triggerHaptic } from "../../components/u
 import { ChildSwitcherModal } from "../../components/ChildSwitcherModal";
 import { MergeChaptersModal } from "../../components/memory";
 import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
-import { ChildProfile, MemoryNode } from "../../data/types";
+import { ChildProfile, MemoryNode, MomentItem } from "../../data/types";
 import { useGetChildrenQuery } from "../../slices/childApiSlice";
 import {
   useGetMemoriesQuery,
   useLazyGetMemoriesQuery,
 } from "../../slices/memoryApiSlice";
 import { setActiveChild } from "../../slices/globalAuthSlice";
+import { setOutboxModalOpen } from "../../slices/offlineOutboxSlice";
 import { RootState } from "../../store/store";
 
 const LUXURY_EASING = Easing.bezier(0.22, 1, 0.36, 1);
@@ -271,9 +274,11 @@ function VideoThumbnailCover({
 function MinimalMemoryCard({
   node,
   childName,
+  onPressOfflineChapter,
 }: {
-  node: MemoryNode;
+  node: MemoryNode & { isOfflinePending?: boolean; pendingMomentsCount?: number };
   childName: string;
+  onPressOfflineChapter?: () => void;
 }) {
   const router = useRouter();
 
@@ -360,16 +365,35 @@ function MinimalMemoryCard({
           {node.displayDate} · By {node.capturedBy?.name || "Family"}
         </Text>
 
-        <View className="flex-row items-center rounded-full bg-sand px-2.5 py-1">
-          <Calendar size={10} color={ArchiveColors.ochre} />
-          <Text className="ml-1 font-mono text-[10px] text-ink font-semibold">
-            {momentsCount} {momentsCount === 1 ? "moment" : "moments"}
-          </Text>
-          <ChevronRight
-            size={11}
-            color={ArchiveColors.inkMuted}
-            style={{ marginLeft: 2 }}
-          />
+        <View className="flex-row items-center gap-1.5">
+          {(node.isOfflinePending || (node.pendingMomentsCount || 0) > 0) && (
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation();
+                triggerHaptic("selection");
+                onPressOfflineChapter?.();
+              }}
+              className="flex-row items-center rounded-full bg-ochre-soft px-2.5 py-1 border border-ochre/30"
+            >
+              <CloudUpload size={10} color={ArchiveColors.ochre} />
+              <Text className="ml-1 font-mono text-[9.5px] text-ochre font-semibold">
+                {node.isOfflinePending
+                  ? "Pending Sync"
+                  : `+${node.pendingMomentsCount} Queued`}
+              </Text>
+            </Pressable>
+          )}
+          <View className="flex-row items-center rounded-full bg-sand px-2.5 py-1">
+            <Calendar size={10} color={ArchiveColors.ochre} />
+            <Text className="ml-1 font-mono text-[10px] text-ink font-semibold">
+              {momentsCount} {momentsCount === 1 ? "moment" : "moments"}
+            </Text>
+            <ChevronRight
+              size={11}
+              color={ArchiveColors.inkMuted}
+              style={{ marginLeft: 2 }}
+            />
+          </View>
         </View>
       </View>
     </Pressable>
@@ -382,6 +406,12 @@ export default function HomeScreen() {
   const dispatch = useDispatch();
 
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
+  const user = useSelector((state: RootState) => state.globalAuth.user);
+  const {
+    items: outboxItems,
+    isSyncing: isOutboxSyncing,
+    isOnline,
+  } = useSelector((state: RootState) => state.offlineOutbox);
   const { data: children = [], isLoading: isLoadingChildren } = useGetChildrenQuery();
 
   // If active child is not set yet but children exist, set first child as active
@@ -421,26 +451,165 @@ export default function HomeScreen() {
     }
   }, [child?._id, memoriesData?.total]);
 
-  // Combine initial page items and extra items safely (deduplicated by _id)
+  // Combine initial page items, extra items, and offline outbox chapters/moments safely
   const allNodes = useMemo(() => {
     const initialItems = memoriesData?.items || [];
     const seen = new Set<string>();
-    const combined: MemoryNode[] = [];
+    const combined: Array<
+      MemoryNode & { isOfflinePending?: boolean; pendingMomentsCount?: number }
+    > = [];
+
+    const childOutboxItems = outboxItems.filter(
+      (i) => i.childId === child?._id
+    );
+
+    // Group offline items that target a new offline chapter (no memoryId yet)
+    const offlineChaptersMap = new Map<
+      string,
+      MemoryNode & { isOfflinePending?: boolean; pendingMomentsCount?: number }
+    >();
+
+    for (const qItem of childOutboxItems) {
+      if (!qItem.memoryId && qItem.pendingChapter) {
+        const tempId = qItem.pendingChapter.tempId;
+        const syntheticMoment: MomentItem = {
+          _id: qItem.id,
+          memoryId: tempId,
+          childId: qItem.childId,
+          kind: qItem.kind,
+          caption: qItem.caption,
+          verbatimQuote: qItem.verbatimQuote,
+          quoteContext: qItem.quoteContext,
+          textBody: qItem.textBody,
+          audioDurationSeconds: qItem.audioDurationSeconds,
+          waveformPeaks: qItem.waveformPeaks,
+          mediaUrl: qItem.localMediaUri,
+          mediaUri: qItem.localMediaUri,
+          occurredAt: qItem.occurredAt,
+          createdAt: qItem.createdAt,
+          ageAtCapture: {
+            years: 0,
+            months: 0,
+            days: 0,
+            totalDays: 0,
+            formatted: "",
+            narrative: "Pending offline upload",
+          },
+          capturedBy: {
+            memberId: user?._id || "",
+            name: user?.name || "You",
+            role: user?.role || "author",
+            roleTitle: child?.viewerRoleLabel || user?.roleTitle || "Author",
+          },
+        };
+
+        if (offlineChaptersMap.has(tempId)) {
+          const existing = offlineChaptersMap.get(tempId)!;
+          existing.moments.push(syntheticMoment);
+          existing.momentsCount = existing.moments.length;
+          existing.pendingMomentsCount = existing.moments.length;
+        } else {
+          const d = new Date(qItem.pendingChapter.occurredAt);
+          const displayDate = isNaN(d.getTime())
+            ? "Today"
+            : d.toLocaleDateString("en-US", {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+              });
+          offlineChaptersMap.set(tempId, {
+            _id: tempId,
+            childId: qItem.childId,
+            title: qItem.pendingChapter.title,
+            locationName: qItem.pendingChapter.locationName,
+            occurredAt: qItem.pendingChapter.occurredAt,
+            displayDate,
+            capturedBy: {
+              memberId: user?._id || "",
+              name: user?.name || "You",
+              role: user?.role || "author",
+              roleTitle: child?.viewerRoleLabel || user?.roleTitle || "Author",
+            },
+            moments: [syntheticMoment],
+            momentsCount: 1,
+            isOfflinePending: true,
+            pendingMomentsCount: 1,
+          });
+        }
+      }
+    }
+
+    for (const offlineNode of offlineChaptersMap.values()) {
+      combined.push(offlineNode);
+    }
+
+    const pushServerNode = (item: MemoryNode) => {
+      if (seen.has(item._id)) return;
+      seen.add(item._id);
+      const pendingForChapter = childOutboxItems.filter(
+        (q) => q.memoryId === item._id
+      );
+      if (pendingForChapter.length > 0) {
+        const extraMoments: MomentItem[] = pendingForChapter.map((qItem) => ({
+          _id: qItem.id,
+          memoryId: item._id,
+          childId: qItem.childId,
+          kind: qItem.kind,
+          caption: qItem.caption,
+          verbatimQuote: qItem.verbatimQuote,
+          quoteContext: qItem.quoteContext,
+          textBody: qItem.textBody,
+          audioDurationSeconds: qItem.audioDurationSeconds,
+          waveformPeaks: qItem.waveformPeaks,
+          mediaUrl: qItem.localMediaUri,
+          mediaUri: qItem.localMediaUri,
+          occurredAt: qItem.occurredAt,
+          createdAt: qItem.createdAt,
+          ageAtCapture: item.ageAtCapture || {
+            years: 0,
+            months: 0,
+            days: 0,
+            totalDays: 0,
+            formatted: "",
+            narrative: "Pending offline upload",
+          },
+          capturedBy: {
+            memberId: user?._id || "",
+            name: user?.name || "You",
+            role: user?.role || "author",
+            roleTitle: child?.viewerRoleLabel || user?.roleTitle || "Author",
+          },
+        }));
+        combined.push({
+          ...item,
+          moments: [...extraMoments, ...(item.moments || [])],
+          momentsCount:
+            (item.momentsCount || item.moments?.length || 0) +
+            extraMoments.length,
+          pendingMomentsCount: extraMoments.length,
+        });
+      } else {
+        combined.push(item);
+      }
+    };
 
     for (const item of initialItems) {
-      if (!seen.has(item._id)) {
-        seen.add(item._id);
-        combined.push(item);
-      }
+      pushServerNode(item);
     }
     for (const item of extraNodes) {
-      if (!seen.has(item._id)) {
-        seen.add(item._id);
-        combined.push(item);
-      }
+      pushServerNode(item);
     }
     return combined;
-  }, [memoriesData?.items, extraNodes]);
+  }, [
+    memoriesData?.items,
+    extraNodes,
+    outboxItems,
+    child?._id,
+    child?.viewerRoleLabel,
+    user?._id,
+    user?.name,
+    user?.roleTitle,
+  ]);
 
   const hasMore = hasMoreState ?? memoriesData?.hasMore ?? false;
 
@@ -685,7 +854,7 @@ export default function HomeScreen() {
               <TextInput
                 value={searchQuery}
                 onChangeText={setSearchQuery}
-                placeholder={`Search ${childName}’s memories...`}
+                placeholder={`Search ${childName}’s chapters...`}
                 placeholderTextColor="#9C9488"
                 autoFocus
                 returnKeyType="search"
@@ -743,6 +912,51 @@ export default function HomeScreen() {
         )}
       </View>
 
+      {/* Pending Offline Uploads Pill Banner */}
+      {outboxItems.length > 0 && (
+        <View className="px-5 pb-2">
+          <Pressable
+            onPress={() => {
+              triggerHaptic("selection");
+              dispatch(setOutboxModalOpen(true));
+            }}
+            className="flex-row items-center justify-between rounded-2xl border border-ochre/40 bg-ochre-soft/70 px-4 py-2.5 active:opacity-80"
+          >
+            <View className="flex-row items-center gap-2.5 flex-1">
+              {isOutboxSyncing ? (
+                <ActivityIndicator size="small" color={ArchiveColors.ochre} />
+              ) : (
+                <CloudOff size={15} color={ArchiveColors.ochre} />
+              )}
+              <Text className="font-sans text-xs font-semibold text-ink flex-1">
+                {isOutboxSyncing
+                  ? `Uploading ${outboxItems.length} queued ${
+                      outboxItems.length === 1 ? "moment" : "moments"
+                    } in background...`
+                  : `${outboxItems.length} ${
+                      outboxItems.length === 1 ? "moment" : "moments"
+                    } waiting for network · Tap to view`}
+              </Text>
+            </View>
+            <ChevronRight size={15} color={ArchiveColors.ochre} />
+          </Pressable>
+        </View>
+      )}
+
+      {/* Subtle Offline Browsing Banner when no uploads are queued */}
+      {!isOnline && outboxItems.length === 0 && (
+        <View className="px-6 pt-3 pb-1">
+          <View className="flex-row items-center justify-between rounded-2xl border border-stone-line bg-surface px-4 py-2.5">
+            <View className="flex-row items-center gap-2.5 flex-1">
+              <CloudOff size={14} color={ArchiveColors.inkMuted} />
+              <Text className="font-sans text-xs text-ink-secondary flex-1">
+                Offline Mode · Viewing saved chapters on this device
+              </Text>
+            </View>
+          </View>
+        </View>
+      )}
+
       {/* Memories Timeline Feed / Lottie Empty State */}
       <FlatList
         data={filteredNodes}
@@ -771,7 +985,11 @@ export default function HomeScreen() {
               .duration(400)
               .easing(LUXURY_EASING)}
           >
-            <MinimalMemoryCard node={item} childName={childName} />
+            <MinimalMemoryCard
+              node={item}
+              childName={childName}
+              onPressOfflineChapter={() => dispatch(setOutboxModalOpen(true))}
+            />
           </Animated.View>
         )}
         ListFooterComponent={
@@ -820,10 +1038,10 @@ export default function HomeScreen() {
                     style={{ width: 170, height: 170 }}
                   />
                   <Text className="mt-4 font-serif text-xl text-ink text-center">
-                    No memories found
+                    No chapters found
                   </Text>
                   <Text className="mt-1 font-sans text-xs text-ink-secondary text-center max-w-[260px]">
-                    No moments match “{searchQuery}” for {childName}.
+                    No chapters or moments match “{searchQuery}” for {childName}.
                   </Text>
                 </>
               ) : (
@@ -835,14 +1053,14 @@ export default function HomeScreen() {
                     style={{ width: 190, height: 190 }}
                   />
                   <Text className="mt-4 font-serif text-2xl text-ink text-center">
-                    No Memories Recorded Yet
+                    No Chapters Recorded Yet
                   </Text>
                   <Text className="mt-2 font-sans text-sm text-ink-secondary text-center leading-5 max-w-[280px]">
-                    Every heirloom begins with a single moment. Tap ‘+’ in the navigation bar to capture your first story for {childName}.
+                    Every keepsake begins with a single moment. Tap ‘+’ in the navigation bar to capture your first chapter for {childName}.
                   </Text>
                   <View className="mt-6 w-full max-w-[220px]">
                     <AppButton
-                      label="Add First Memory"
+                      label="Add First Moment"
                       shiny
                       onPress={() => router.push("/(tabs)/capture")}
                     />

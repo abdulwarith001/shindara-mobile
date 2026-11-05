@@ -106,7 +106,8 @@ export default function WelcomeSuccessScreen() {
     router.replace("/(tabs)/home");
   };
 
-  const childName = child?.firstName || "Your Child";
+  const childName = child?.firstName || "Your Keepsake";
+  const relationshipType = child?.relationshipType || "child";
 
   return (
     <View className="flex-1 bg-canvas items-center justify-center px-6">
@@ -163,13 +164,34 @@ export default function WelcomeSuccessScreen() {
           className="items-center px-2"
         >
           <Text className="font-serif text-[32px] leading-[38px] text-ink text-center tracking-tight">
-            The Archive Has Begun
+            Your Keepsake Is Ready
           </Text>
 
           <Text className="mt-3 text-center font-sans text-sm text-ink-secondary leading-relaxed px-3">
-            The first chapter of{" "}
-            <Text className="font-sans-bold text-ink">{childName}’s</Text>{" "}
-            20-year story is now ready to be preserved.
+            {relationshipType === "partner" ? (
+              <>
+                The first chapter of your shared keepsake with{" "}
+                <Text className="font-sans-bold text-ink">{childName}</Text> is
+                now ready to be preserved.
+              </>
+            ) : relationshipType === "friend" ? (
+              <>
+                The first chapter of your friendship keepsake with{" "}
+                <Text className="font-sans-bold text-ink">{childName}</Text> is
+                now ready to be preserved.
+              </>
+            ) : relationshipType === "self" ? (
+              <>
+                The first chapter of your personal life archive is now ready to
+                be preserved.
+              </>
+            ) : (
+              <>
+                The first chapter of{" "}
+                <Text className="font-sans-bold text-ink">{childName}’s</Text>{" "}
+                life archive is now ready to be preserved.
+              </>
+            )}
           </Text>
         </Animated.View>
 
@@ -179,7 +201,7 @@ export default function WelcomeSuccessScreen() {
           className="w-full mt-10"
         >
           <AppButton
-            label={`Open ${childName}’s Archive`}
+            label={`Open ${childName}’s Keepsake`}
             variant="primary"
             size="lg"
             shiny

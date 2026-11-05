@@ -13,10 +13,16 @@ import {
   Sparkles,
 } from "lucide-react-native";
 import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
-import { MomentItem, MemoryNode } from "../../data/types";
+import {
+  formatRelationshipDurationBadge,
+  MomentItem,
+  MemoryNode,
+  RelationshipType,
+} from "../../data/types";
 
 export interface HeirloomKeepsakeCardProps {
   childName: string;
+  relationshipType?: RelationshipType;
   childAge?: string;
   dateString?: string;
   authorName?: string;
@@ -137,6 +143,7 @@ export const HeirloomKeepsakeCard = React.forwardRef<
 >(function HeirloomKeepsakeCard(
   {
     childName,
+    relationshipType = "child",
     childAge,
     dateString,
     authorName,
@@ -158,11 +165,12 @@ export const HeirloomKeepsakeCard = React.forwardRef<
   const isVideo = moment?.kind === "video";
   const isChapter = !moment;
 
-  const ageText =
+  const rawAgeText =
     moment?.ageAtCapture?.formatted ||
     moment?.ageAtCapture?.narrative ||
     childAge ||
     "";
+  const ageText = formatRelationshipDurationBadge(rawAgeText, relationshipType);
 
   const imageUri = moment?.mediaUrl || (moment as any)?.mediaUri;
 

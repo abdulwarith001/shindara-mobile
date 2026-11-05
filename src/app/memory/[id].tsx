@@ -20,7 +20,7 @@ import { Edit3, PlusCircle, Share2, Trash2 } from "lucide-react-native";
 
 import { RootState } from "../../store/store";
 import { ArchiveColors } from "../../constants/theme";
-import { getChildPronouns, MomentItem } from "../../data/types";
+import { getChildPronouns, MemoryNode, MomentItem } from "../../data/types";
 import { MemoryDetailSkeleton, triggerHaptic } from "../../components/ui";
 import {
   useDeleteMemoryMutation,
@@ -53,13 +53,118 @@ export default function MemoryDetailScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
   const user = useSelector((state: RootState) => state.globalAuth.user);
+  const { items: outboxItems, resolvedChapterIds } = useSelector(
+    (state: RootState) => state.offlineOutbox
+  );
+
+  const effectiveMemoryId =
+    (params.id && resolvedChapterIds[params.id]) || params.id || "";
+
+  const isOfflineTempChapter = Boolean(
+    effectiveMemoryId &&
+      (effectiveMemoryId.startsWith("offline_") ||
+        effectiveMemoryId.startsWith("offline-chapter-"))
+  );
 
   // Single Source of Truth: Memory Query
   const {
-    data: node,
+    data: serverNode,
     isLoading: isLoadingNode,
     refetch,
-  } = useGetMemoryByIdQuery(params.id || "", { skip: !params.id });
+  } = useGetMemoryByIdQuery(effectiveMemoryId, {
+    skip: !effectiveMemoryId || isOfflineTempChapter,
+  });
+
+  // Merge pending offline moments into the chapter node (or build a local chapter node for offline-created chapters)
+  const node = useMemo<MemoryNode | undefined>(() => {
+    const matchingOutbox = outboxItems.filter(
+      (q) =>
+        q.memoryId === effectiveMemoryId ||
+        q.memoryId === params.id ||
+        q.pendingChapter?.tempId === effectiveMemoryId ||
+        q.pendingChapter?.tempId === params.id
+    );
+
+    const pendingMoments: MomentItem[] = matchingOutbox.map((q) => ({
+      _id: `offline-moment-${q.id}`,
+      memoryId: effectiveMemoryId,
+      childId: q.childId,
+      kind: q.kind,
+      caption: q.caption,
+      verbatimQuote: q.verbatimQuote,
+      quoteContext: q.quoteContext,
+      textBody: q.textBody,
+      mediaUrl: q.localMediaUri,
+      mediaUri: q.localMediaUri,
+      audioDurationSeconds: q.audioDurationSeconds,
+      waveformPeaks: q.waveformPeaks,
+      occurredAt: q.occurredAt,
+      createdAt: q.createdAt,
+      ageAtCapture: serverNode?.ageAtCapture || {
+        years: 0,
+        months: 0,
+        days: 0,
+        totalDays: 0,
+        formatted: "",
+        narrative: "Pending offline upload",
+      },
+      capturedBy: {
+        memberId: user?._id || "",
+        name: user?.name || "You",
+        role: user?.role || "author",
+        roleTitle: child?.viewerRoleLabel || user?.roleTitle || "Author",
+      },
+    }));
+
+    if (serverNode) {
+      if (pendingMoments.length === 0) return serverNode;
+      return {
+        ...serverNode,
+        moments: [...(serverNode.moments || []), ...pendingMoments],
+      };
+    }
+
+    if (matchingOutbox.length > 0 && matchingOutbox[0].pendingChapter) {
+      const first = matchingOutbox[0];
+      const pendingChapter = first.pendingChapter!;
+      const d = new Date(pendingChapter.occurredAt || first.createdAt);
+      const displayDate = isNaN(d.getTime())
+        ? "Today"
+        : d.toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          });
+      return {
+        _id: pendingChapter.tempId,
+        childId: first.childId,
+        title: pendingChapter.title,
+        description: "",
+        locationName: pendingChapter.locationName,
+        occurredAt: pendingChapter.occurredAt || first.createdAt,
+        displayDate,
+        capturedBy: {
+          memberId: user?._id || "",
+          name: user?.name || "You",
+          role: user?.role || "author",
+          roleTitle: child?.viewerRoleLabel || user?.roleTitle || "Author",
+        },
+        moments: pendingMoments,
+      };
+    }
+
+    return undefined;
+  }, [
+    serverNode,
+    outboxItems,
+    effectiveMemoryId,
+    params.id,
+    user?._id,
+    user?.name,
+    user?.role,
+    user?.roleTitle,
+    child?.viewerRoleLabel,
+  ]);
 
   const effectiveChildId =
     child?._id ||
@@ -199,31 +304,33 @@ export default function MemoryDetailScreen() {
     (info: { viewableItems: any[]; changed: any[] }) => void
   >(({ viewableItems }) => {
     if (viewableItems.length > 0 && viewableItems[0]?.index != null) {
-      setActivePageIndex(viewableItems[0].index);
+      const nextIdx = viewableItems[0].index;
+      setActivePageIndex((prev) => (prev === nextIdx ? prev : nextIdx));
     }
   }).current;
 
   const viewabilityConfig = useRef({
-    itemVisiblePercentThreshold: 50,
+    itemVisiblePercentThreshold: 60,
+    minimumViewTime: 40,
   }).current;
 
-  // Grid to Novel Transition: mounts FlatList directly at the selected page
-  const handleSelectMomentFromGrid = (index: number) => {
-    triggerHaptic("selection");
-    const targetPage = index + 1; // index 0 is Prologue
-    setSelectedPageIndex(targetPage);
-    setActivePageIndex(targetPage);
-    setViewMode("novel");
-  };
-
   // Prepopulate chapter edit modal
-  const handleOpenEditChapter = () => {
+  const handleOpenEditChapter = useCallback(() => {
     if (!node) return;
     setChapterTitle(node.title || "");
     setChapterDescription(node.description || "");
     setChapterLocation(node.locationName || "");
     setIsEditChapterOpen(true);
-  };
+  }, [node]);
+
+  // Grid to Novel Transition: mounts FlatList directly at the selected page
+  const handleSelectMomentFromGrid = useCallback((index: number) => {
+    triggerHaptic("selection");
+    const targetPage = index + 1; // index 0 is Prologue
+    setSelectedPageIndex(targetPage);
+    setActivePageIndex(targetPage);
+    setViewMode("novel");
+  }, []);
 
   // Open Edit Moment Modal
   const handleOpenEditMoment = (moment: MomentItem) => {
@@ -477,6 +584,69 @@ export default function MemoryDetailScreen() {
     }
   };
 
+  // Cover visual: Photo first, then video preview (aligned with home.tsx)
+  const imageMoment = node?.moments?.find((m) => m.kind === "image");
+  const videoMoment = node?.moments?.find((m) => m.kind === "video");
+
+  const coverImageUri = imageMoment?.mediaUrl || imageMoment?.mediaUri || null;
+  const coverVideoUri = videoMoment?.mediaUrl || videoMoment?.mediaUri || null;
+  const coverAssetKey = imageMoment?.assetKey || null;
+
+  const renderNovelLeaf = useCallback(
+    ({
+      item,
+    }: {
+      item:
+        | { id: string; type: "prologue" }
+        | { id: string; type: "moment"; moment: MomentItem };
+    }) => {
+      if (!node) return null;
+      if (item.type === "prologue") {
+        return (
+          <ChapterPrologueLeaf
+            node={node}
+            relationshipType={child?.relationshipType}
+            screenWidth={screenWidth}
+            screenHeight={screenHeight}
+            bottomInset={insets.bottom}
+            coverImageUri={coverImageUri}
+            coverVideoUri={coverVideoUri}
+            assetKey={coverAssetKey}
+            refreshControl={refreshControlElement}
+            onPressPhoto={setFullscreenPhotoUri}
+            canEditChapter={canEditChapter}
+            onPressEditChapter={handleOpenEditChapter}
+          />
+        );
+      }
+
+      return (
+        <MomentNovelLeaf
+          moment={item.moment}
+          screenWidth={screenWidth}
+          screenHeight={screenHeight}
+          bottomInset={insets.bottom}
+          possessiveCapitalizedPronoun={pronouns.possessiveCapitalized}
+          onPressPhoto={setFullscreenPhotoUri}
+        />
+      );
+    },
+    [
+      node,
+      child?.relationshipType,
+      screenWidth,
+      screenHeight,
+      insets.bottom,
+      coverImageUri,
+      coverVideoUri,
+      coverAssetKey,
+      refreshControlElement,
+      canEditChapter,
+      handleOpenEditChapter,
+      pronouns.possessiveCapitalized,
+    ]
+  );
+
   if (isLoadingNode && !node) {
     return (
       <View className="flex-1 bg-canvas">
@@ -500,20 +670,12 @@ export default function MemoryDetailScreen() {
           className="mt-6 rounded-full bg-sand px-5 py-2.5"
         >
           <Text className="font-sans text-sm font-semibold text-ink">
-            Back to Archive
+            Back to Keepsake
           </Text>
         </TouchableOpacity>
       </View>
     );
   }
-
-  // Cover visual: Photo first, then video preview (aligned with home.tsx)
-  const imageMoment = node.moments?.find((m) => m.kind === "image");
-  const videoMoment = node.moments?.find((m) => m.kind === "video");
-
-  const coverImageUri = imageMoment?.mediaUrl || imageMoment?.mediaUri || null;
-  const coverVideoUri = videoMoment?.mediaUrl || videoMoment?.mediaUri || null;
-  const coverAssetKey = imageMoment?.assetKey || null;
 
   return (
     <View className="flex-1 bg-canvas">
@@ -549,7 +711,16 @@ export default function MemoryDetailScreen() {
             data={bookPages}
             horizontal
             pagingEnabled
+            decelerationRate="fast"
+            disableIntervalMomentum
+            directionalLockEnabled
+            bounces={false}
+            overScrollMode="never"
             showsHorizontalScrollIndicator={false}
+            windowSize={3}
+            maxToRenderPerBatch={2}
+            initialNumToRender={2}
+            removeClippedSubviews={Platform.OS === "android"}
             keyExtractor={(item) => item.id}
             initialScrollIndex={
               selectedPageIndex > 0 && selectedPageIndex < bookPages.length
@@ -561,44 +732,27 @@ export default function MemoryDetailScreen() {
               offset: screenWidth * index,
               index,
             })}
-            onScrollToIndexFailed={(info) => {
+            onScrollToIndexFailed={() => {
               // Graceful recovery: FlatList renders on frame 1
+            }}
+            onMomentumScrollEnd={(e) => {
+              const offsetX = e.nativeEvent.contentOffset.x;
+              if (screenWidth > 0) {
+                const nextIndex = Math.max(
+                  0,
+                  Math.min(
+                    bookPages.length - 1,
+                    Math.round(offsetX / screenWidth)
+                  )
+                );
+                setActivePageIndex((prev) =>
+                  prev === nextIndex ? prev : nextIndex
+                );
+              }
             }}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
-            renderItem={({ item }) => {
-              if (item.type === "prologue") {
-                return (
-                  <ChapterPrologueLeaf
-                    node={node}
-                    screenWidth={screenWidth}
-                    screenHeight={screenHeight}
-                    bottomInset={insets.bottom}
-                    coverImageUri={coverImageUri}
-                    coverVideoUri={coverVideoUri}
-                    assetKey={coverAssetKey}
-                    refreshControl={refreshControlElement}
-                    onPressPhoto={setFullscreenPhotoUri}
-                    canEditChapter={canEditChapter}
-                    onPressEditChapter={handleOpenEditChapter}
-                  />
-                );
-              }
-
-              return (
-                <MomentNovelLeaf
-                  moment={item.moment}
-                  screenWidth={screenWidth}
-                  screenHeight={screenHeight}
-                  bottomInset={insets.bottom}
-                  possessiveCapitalizedPronoun={
-                    pronouns.possessiveCapitalized
-                  }
-                  refreshControl={refreshControlElement}
-                  onPressPhoto={setFullscreenPhotoUri}
-                />
-              );
-            }}
+            renderItem={renderNovelLeaf}
           />
 
           {/* IPHONE PHOTOS-STYLE BOTTOM ACTION TOOLBAR */}
@@ -691,7 +845,8 @@ export default function MemoryDetailScreen() {
       <ShareMomentModal
         visible={isShareModalOpen}
         onClose={() => setIsShareModalOpen(false)}
-        childName={child?.firstName || "Child"}
+        childName={child?.firstName || "Keepsake"}
+        relationshipType={child?.relationshipType}
         childAge={
           currentMoment?.ageAtCapture?.formatted ||
           node?.ageAtCapture?.formatted ||

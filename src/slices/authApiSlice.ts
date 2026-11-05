@@ -85,7 +85,7 @@ export const authApiSlice = apiSlice.injectEndpoints({
 
     updateProfile: builder.mutation<
       { user: any },
-      { name?: string; roleLabel?: string; avatarUrl?: string }
+      { name?: string; roleLabel?: string; avatarUrl?: string; childId?: string }
     >({
       query: (data) => ({
         url: "/user/profile",
@@ -101,7 +101,7 @@ export const authApiSlice = apiSlice.injectEndpoints({
           }
         } catch {}
       },
-      invalidatesTags: ["User"],
+      invalidatesTags: ["User", "Child", "Memory", "Capsule"],
     }),
   }),
 });

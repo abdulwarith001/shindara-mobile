@@ -1,4 +1,5 @@
 import * as SecureStore from "expo-secure-store";
+import { OfflineDataCache } from "./OfflineDataCache";
 
 export class TokenManager {
   static async getTokens(): Promise<{
@@ -41,6 +42,7 @@ export class TokenManager {
     try {
       await SecureStore.deleteItemAsync("accessToken");
       await SecureStore.deleteItemAsync("refreshToken");
+      await OfflineDataCache.clearAll();
     } catch (error) {
       console.error("Error clearing SecureStore tokens:", error);
     }

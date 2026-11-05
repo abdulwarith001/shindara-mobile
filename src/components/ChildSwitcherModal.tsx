@@ -10,7 +10,7 @@ import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, Plus, SlidersHorizontal, X } from "lucide-react-native";
 import { ArchiveColors } from "../constants/theme";
-import { ChildProfile } from "../data/types";
+import { ChildProfile, getKeepsakeBadgeLabel } from "../data/types";
 import { triggerHaptic } from "./ui";
 
 export interface ChildSwitcherModalProps {
@@ -132,17 +132,11 @@ export function ChildSwitcherModal({
                         {child.firstName}
                       </Text>
                       <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                        {child.relationshipType === "partner"
-                          ? child.gender === "boy" || child.gender === "male"
-                            ? "Partner · Boyfriend"
-                            : "Partner · Girlfriend"
-                          : child.relationshipType === "friend"
-                          ? "Close Friend"
-                          : child.relationshipType === "self"
-                          ? "Personal Keepsake"
-                          : birthYear
-                          ? `${child.gender === "boy" ? "Son" : "Daughter"} · Born ${birthYear}`
-                          : "Keepsake"}
+                        {child.relationshipType === "child" || !child.relationshipType
+                          ? birthYear
+                            ? `${getKeepsakeBadgeLabel(child)} · Born ${birthYear}`
+                            : getKeepsakeBadgeLabel(child)
+                          : getKeepsakeBadgeLabel(child)}
                       </Text>
                     </View>
                   </View>

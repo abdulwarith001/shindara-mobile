@@ -33,29 +33,55 @@ import { useDispatch, useSelector } from "react-redux";
 import { AppButton, AppInput, triggerHaptic } from "../components/ui";
 import { ArchiveColors } from "../constants/theme";
 import { useUpdateProfileMutation } from "../slices/authApiSlice";
-import { setAuthenticatedUser } from "../slices/globalAuthSlice";
+import { setActiveChild, setAuthenticatedUser } from "../slices/globalAuthSlice";
 import { useGetCloudinarySignatureMutation } from "../slices/mediaApiSlice";
 import { uploadImageToCloudinary } from "../services/MediaUploader";
 import { RootState } from "../store/store";
-import { ArchivistRole } from "../data/types";
+import {
+  ArchivistRole,
+  getViewerRoleInKeepsake,
+  RelationshipType,
+} from "../data/types";
 
 interface RoleOption {
   role: ArchivistRole;
-  roleTitle: "Father" | "Mother" | "Guardian";
-  shortLabel: "Dad" | "Mom" | "Guardian";
+  roleTitle: string;
+  shortLabel: string;
   label: string;
 }
 
-const ROLES: RoleOption[] = [
-  { role: "dad", roleTitle: "Father", shortLabel: "Dad", label: "Father" },
-  { role: "mom", roleTitle: "Mother", shortLabel: "Mom", label: "Mother" },
-  {
-    role: "guardian",
-    roleTitle: "Guardian",
-    shortLabel: "Guardian",
-    label: "Guardian",
-  },
-];
+const ROLE_OPTIONS_BY_RELATIONSHIP: Record<RelationshipType, RoleOption[]> = {
+  partner: [
+    { role: "boyfriend", roleTitle: "Boyfriend", shortLabel: "Boyfriend", label: "Boyfriend" },
+    { role: "girlfriend", roleTitle: "Girlfriend", shortLabel: "Girlfriend", label: "Girlfriend" },
+    { role: "husband", roleTitle: "Husband", shortLabel: "Husband", label: "Husband" },
+    { role: "wife", roleTitle: "Wife", shortLabel: "Wife", label: "Wife" },
+    { role: "fiance", roleTitle: "Fiancé", shortLabel: "Fiancé", label: "Fiancé" },
+    { role: "fiancee", roleTitle: "Fiancée", shortLabel: "Fiancée", label: "Fiancée" },
+    { role: "partner", roleTitle: "Partner", shortLabel: "Partner", label: "Partner" },
+  ],
+  friend: [
+    { role: "best_friend", roleTitle: "Best Friend", shortLabel: "Best Friend", label: "Best Friend" },
+    { role: "close_friend", roleTitle: "Close Friend", shortLabel: "Close Friend", label: "Close Friend" },
+    { role: "friend", roleTitle: "Friend", shortLabel: "Friend", label: "Friend" },
+  ],
+  self: [
+    { role: "author", roleTitle: "Author", shortLabel: "Author", label: "Author" },
+    { role: "myself", roleTitle: "Myself", shortLabel: "Myself", label: "Myself" },
+  ],
+  child: [
+    { role: "dad", roleTitle: "Father", shortLabel: "Dad", label: "Father" },
+    { role: "mom", roleTitle: "Mother", shortLabel: "Mom", label: "Mother" },
+    { role: "guardian", roleTitle: "Guardian", shortLabel: "Guardian", label: "Guardian" },
+    { role: "family", roleTitle: "Family", shortLabel: "Family", label: "Family" },
+  ],
+  family: [
+    { role: "dad", roleTitle: "Father", shortLabel: "Dad", label: "Father" },
+    { role: "mom", roleTitle: "Mother", shortLabel: "Mom", label: "Mother" },
+    { role: "guardian", roleTitle: "Guardian", shortLabel: "Guardian", label: "Guardian" },
+    { role: "family", roleTitle: "Family", shortLabel: "Family", label: "Family" },
+  ],
+};
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -63,18 +89,28 @@ export default function ProfileScreen() {
   const dispatch = useDispatch();
 
   const user = useSelector((state: RootState) => state.globalAuth.user);
+  const activeChild = useSelector(
+    (state: RootState) => state.globalAuth.activeChild
+  );
   const [updateProfileMutation, { isLoading: isUpdating }] = useUpdateProfileMutation();
   const [getCloudinarySignature] = useGetCloudinarySignatureMutation();
+
+  const relationshipType: RelationshipType =
+    activeChild?.relationshipType || "child";
+  const roleOptions =
+    ROLE_OPTIONS_BY_RELATIONSHIP[relationshipType] ||
+    ROLE_OPTIONS_BY_RELATIONSHIP.child;
 
   const [name, setName] = useState(user?.name || "");
   const [email] = useState(user?.email || "");
   const [selectedRole, setSelectedRole] = useState<RoleOption>(() => {
+    const effectiveRole = getViewerRoleInKeepsake(activeChild, user);
     return (
-      ROLES.find(
+      roleOptions.find(
         (r) =>
-          r.role === user?.role ||
-          r.roleTitle === (user as any)?.roleLabel
-      ) || ROLES[0]
+          r.roleTitle.toLowerCase() === effectiveRole.toLowerCase() ||
+          r.role === effectiveRole.toLowerCase()
+      ) || roleOptions[0]
     );
   });
   const [avatarUri, setAvatarUri] = useState<string | undefined>(
@@ -173,6 +209,7 @@ export default function ProfileScreen() {
         name: trimmedName,
         roleLabel: selectedRole.roleTitle,
         avatarUrl: avatarUri,
+        childId: activeChild?._id,
       }).unwrap();
 
       if (user) {
@@ -183,9 +220,24 @@ export default function ProfileScreen() {
               name: trimmedName,
               role: selectedRole.role,
               roleTitle: selectedRole.roleTitle,
+              roleLabel: selectedRole.roleTitle,
               shortLabel: selectedRole.shortLabel,
               avatarUrl: avatarUri,
               avatarUri: avatarUri,
+            },
+          })
+        );
+      }
+
+      if (activeChild) {
+        const uid = user?._id ? String(user._id) : "";
+        dispatch(
+          setActiveChild({
+            ...activeChild,
+            viewerRoleLabel: selectedRole.roleTitle,
+            memberRoleLabels: {
+              ...(activeChild.memberRoleLabels || {}),
+              ...(uid ? { [uid]: selectedRole.roleTitle } : {}),
             },
           })
         );
@@ -390,21 +442,37 @@ export default function ProfileScreen() {
 
           {/* Role Selector */}
           <View className="rounded-2xl border border-stone-line bg-surface p-4">
-            <Text className="mb-2.5 font-sans-semibold text-[11px] uppercase tracking-[1.5px] text-ink-muted">
-              Role in Archive
+            <Text className="mb-1 font-sans-semibold text-[11px] uppercase tracking-[1.5px] text-ink-muted">
+              {relationshipType === "partner" || relationshipType === "friend"
+                ? `Your Role with ${activeChild?.firstName || "Them"}`
+                : relationshipType === "self"
+                ? "Your Role in Personal Keepsake"
+                : `Your Role in ${
+                    activeChild?.firstName
+                      ? `${activeChild.firstName}’s`
+                      : "This"
+                  } Keepsake`}
             </Text>
-            <View className="flex-row items-center gap-2.5">
-              {ROLES.map((roleOpt) => {
-                const isSelected = selectedRole.role === roleOpt.role;
+            <Text className="mb-3 font-sans text-xs text-ink-secondary">
+              {relationshipType === "partner"
+                ? "How you appear on moments, chapters, and your partner’s shared view"
+                : relationshipType === "friend"
+                ? "How you appear on shared memories and chapters with your friend"
+                : "How your name is attributed when you preserve chapters and moments"}
+            </Text>
+            <View className="flex-row flex-wrap items-center gap-2">
+              {roleOptions.map((roleOpt) => {
+                const isSelected =
+                  selectedRole.roleTitle === roleOpt.roleTitle;
                 return (
                   <TouchableOpacity
-                    key={roleOpt.role}
+                    key={roleOpt.roleTitle}
                     activeOpacity={0.7}
                     onPress={() => {
                       triggerHaptic("selection");
                       setSelectedRole(roleOpt);
                     }}
-                    className={`flex-1 flex-row items-center justify-center py-3 rounded-xl border ${
+                    className={`flex-row items-center justify-center px-3.5 py-2.5 rounded-xl border ${
                       isSelected
                         ? "bg-espresso border-espresso"
                         : "bg-canvas border-sand-border"

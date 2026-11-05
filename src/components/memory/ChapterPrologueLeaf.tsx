@@ -4,7 +4,11 @@ import { Image } from "expo-image";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { Calendar, MapPin, Maximize2, Play } from "lucide-react-native";
 import { ArchiveAssets, ArchiveColors } from "../../constants/theme";
-import { MemoryNode } from "../../data/types";
+import {
+  formatRelationshipDurationBadge,
+  MemoryNode,
+  RelationshipType,
+} from "../../data/types";
 import { triggerHaptic } from "../ui";
 
 function PrologueVideoCover({ uri }: { uri: string }) {
@@ -38,6 +42,7 @@ function PrologueVideoCover({ uri }: { uri: string }) {
 
 export interface ChapterPrologueLeafProps {
   node: MemoryNode;
+  relationshipType?: RelationshipType;
   screenWidth: number;
   screenHeight: number;
   bottomInset: number;
@@ -50,8 +55,9 @@ export interface ChapterPrologueLeafProps {
   onPressEditChapter?: () => void;
 }
 
-export function ChapterPrologueLeaf({
+export const ChapterPrologueLeaf = React.memo(function ChapterPrologueLeaf({
   node,
+  relationshipType = "child",
   screenWidth,
   screenHeight,
   bottomInset,
@@ -63,10 +69,22 @@ export function ChapterPrologueLeaf({
   canEditChapter = false,
   onPressEditChapter,
 }: ChapterPrologueLeafProps) {
+  const durationBadge = formatRelationshipDurationBadge(
+    node.ageAtCapture?.formatted,
+    relationshipType
+  );
+  const authorByline = node.capturedBy?.name
+    ? `By ${node.capturedBy.name}${
+        node.capturedBy.roleTitle ? ` · ${node.capturedBy.roleTitle}` : ""
+      }`
+    : "By Archivist";
+
   return (
     <View style={{ width: screenWidth }} className="flex-1 px-6 justify-between">
       <ScrollView
         showsVerticalScrollIndicator={false}
+        directionalLockEnabled
+        alwaysBounceVertical={false}
         refreshControl={refreshControl}
         contentContainerStyle={{
           paddingBottom: bottomInset + 90,
@@ -79,11 +97,11 @@ export function ChapterPrologueLeaf({
               Prologue · Chapter Cover
             </Text>
           </View>
-          {node.ageAtCapture?.formatted ? (
+          {durationBadge ? (
             <View className="flex-row items-center rounded-full bg-sand/60 px-2.5 py-1">
               <Calendar size={11} color={ArchiveColors.ochre} />
               <Text className="ml-1 font-mono-medium text-[11px] text-ink">
-                Age {node.ageAtCapture.formatted}
+                {durationBadge}
               </Text>
             </View>
           ) : null}
@@ -140,7 +158,7 @@ export function ChapterPrologueLeaf({
           </Text>
           <Text className="font-sans text-xs text-ink-muted">·</Text>
           <Text className="font-sans text-xs text-ink-muted">
-            By {node.capturedBy?.name || "Family"}
+            {authorByline}
           </Text>
           {node.locationName ? (
             <>
@@ -191,4 +209,4 @@ export function ChapterPrologueLeaf({
       </ScrollView>
     </View>
   );
-}
+});

@@ -38,7 +38,16 @@ import { setActiveChild } from "../slices/globalAuthSlice";
 import { useGetCloudinarySignatureMutation } from "../slices/mediaApiSlice";
 import { uploadImageToCloudinary } from "../services/MediaUploader";
 import { RootState } from "../store/store";
-import { ChildGender, ChildProfile, RelationshipType } from "../data/types";
+import {
+  ChildGender,
+  ChildProfile,
+  getKeepsakeBadgeLabel,
+  getReciprocalPartnerRole,
+  getSubjectRoleLabel,
+  getViewerRoleInKeepsake,
+  inferGenderFromRoleLabel,
+  RelationshipType,
+} from "../data/types";
 import { AppButton, triggerHaptic } from "../components/ui/Button";
 import {
   CalendarDateValue,
@@ -46,11 +55,34 @@ import {
 } from "../components/ui/DateCalendarPicker";
 import { ArchiveAssets, ArchiveColors } from "../constants/theme";
 
+const PARTNER_SUBJECT_ROLES = [
+  "Girlfriend",
+  "Boyfriend",
+  "Wife",
+  "Husband",
+  "Fiancée",
+  "Fiancé",
+  "Partner",
+] as const;
+
+const FRIEND_SUBJECT_ROLES = [
+  "Best Friend",
+  "Close Friend",
+  "Friend",
+] as const;
+
+const CHILD_VIEWER_ROLES = [
+  "Father",
+  "Mother",
+  "Guardian",
+] as const;
+
 export default function ChildrenScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const dispatch = useDispatch();
 
+  const user = useSelector((state: RootState) => state.globalAuth.user);
   const activeChild = useSelector(
     (state: RootState) => state.globalAuth.activeChild
   );
@@ -82,6 +114,8 @@ export default function ChildrenScreen() {
   const [editFirstName, setEditFirstName] = useState("");
   const [editRelationship, setEditRelationship] = useState<RelationshipType>("child");
   const [editGender, setEditGender] = useState<ChildGender>("girl");
+  const [editSubjectRoleLabel, setEditSubjectRoleLabel] = useState<string>("Daughter");
+  const [editViewerRoleLabel, setEditViewerRoleLabel] = useState<string>("Father");
   const [editBirthDate, setEditBirthDate] = useState<CalendarDateValue>({
     year: 2024,
     monthIndex: 6,
@@ -96,6 +130,8 @@ export default function ChildrenScreen() {
   const [newFirstNameError, setNewFirstNameError] = useState("");
   const [newRelationship, setNewRelationship] = useState<RelationshipType>("child");
   const [newGender, setNewGender] = useState<ChildGender>("girl");
+  const [newSubjectRoleLabel, setNewSubjectRoleLabel] = useState<string>("Daughter");
+  const [newViewerRoleLabel, setNewViewerRoleLabel] = useState<string>("Father");
   const [newBirthDate, setNewBirthDate] = useState<CalendarDateValue>({
     year: 2026,
     monthIndex: 6,
@@ -105,12 +141,30 @@ export default function ChildrenScreen() {
   // Success Feedback Toast
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
-  // Calculate age display helper
-  const getAgeDisplay = (isoDate: string) => {
+  // Calculate age / duration display helper
+  const getAgeDisplay = (isoDate: string, relType: RelationshipType = "child") => {
     const bDate = new Date(isoDate);
-    const diffMs = Date.now() - bDate.getTime();
-    const yearsOld = Math.max(0, Math.floor(diffMs / (365.25 * 24 * 60 * 60 * 1000)));
-    return yearsOld === 1 ? "1 Year Old" : `${yearsOld} Years Old`;
+    const diffMs = Math.max(0, Date.now() - bDate.getTime());
+    const totalMonths = Math.floor(diffMs / (30.4375 * 24 * 60 * 60 * 1000));
+    const years = Math.floor(totalMonths / 12);
+    const months = totalMonths % 12;
+
+    if (relType === "partner") {
+      if (years >= 1) {
+        return years === 1 ? "1 Yr Together" : `${years} Yrs Together`;
+      }
+      return months <= 1 ? "1 Mo Together" : `${months} Mos Together`;
+    }
+    if (relType === "friend") {
+      if (years >= 1) {
+        return years === 1 ? "1 Yr Friends" : `${years} Yrs Friends`;
+      }
+      return "Close Friends";
+    }
+    if (relType === "self") {
+      return "Personal Journal";
+    }
+    return years === 1 ? "1 Year Old" : `${years} Years Old`;
   };
 
   const getFormattedBirthDate = (isoDate: string) => {
@@ -128,6 +182,8 @@ export default function ChildrenScreen() {
     setEditFirstName(child.firstName);
     setEditRelationship(child.relationshipType || "child");
     setEditGender(child.gender);
+    setEditSubjectRoleLabel(getSubjectRoleLabel(child));
+    setEditViewerRoleLabel(getViewerRoleInKeepsake(child, user));
     setEditAvatarUri(child.avatarUri);
     setEditBirthDate({
       year: child.birthDate.year,
@@ -226,6 +282,8 @@ export default function ChildrenScreen() {
         firstName: trimmed,
         relationshipType: editRelationship,
         gender: editGender,
+        subjectRoleLabel: editSubjectRoleLabel,
+        viewerRoleLabel: editViewerRoleLabel,
         birthDate: {
           year: editBirthDate.year,
           monthIndex: editBirthDate.monthIndex,
@@ -327,6 +385,8 @@ export default function ChildrenScreen() {
         firstName: trimmed,
         relationshipType: newRelationship,
         gender: newGender,
+        subjectRoleLabel: newSubjectRoleLabel,
+        creatorRoleLabel: newViewerRoleLabel,
         birthDate: {
           year: newBirthDate.year,
           monthIndex: newBirthDate.monthIndex,
@@ -516,8 +576,11 @@ export default function ChildrenScreen() {
           <View className="gap-4">
             {children.map((child: ChildProfile) => {
               const isActive = child._id === activeChild?._id;
-              const ageText = getAgeDisplay(child.birthDate.isoDate);
+              const relType = child.relationshipType || "child";
+              const ageText = getAgeDisplay(child.birthDate.isoDate, relType);
               const birthText = getFormattedBirthDate(child.birthDate.isoDate);
+              const badgeLabel = getKeepsakeBadgeLabel(child);
+              const viewerRole = getViewerRoleInKeepsake(child, user);
 
               return (
                 <View
@@ -587,17 +650,9 @@ export default function ChildrenScreen() {
                         </View>
 
                         <Text className="font-sans text-xs text-ink-secondary mt-0.5">
-                          {child.relationshipType === "partner"
-                            ? child.gender === "boy" || child.gender === "male"
-                              ? "Partner (Boyfriend / Husband)"
-                              : "Partner (Girlfriend / Wife)"
-                            : child.relationshipType === "friend"
-                            ? "Close Friend"
-                            : child.relationshipType === "self"
-                            ? "Personal Keepsake"
-                            : child.gender === "boy"
-                            ? "Son (He/Him)"
-                            : "Daughter (She/Her)"}
+                          {relType === "self"
+                            ? badgeLabel
+                            : `${badgeLabel} · You: ${viewerRole}`}
                         </Text>
                       </View>
                     </View>
@@ -624,8 +679,12 @@ export default function ChildrenScreen() {
                         </Text>
                       </View>
                       <Text className="font-sans text-xs text-ink-secondary">
-                        {child.relationshipType === "partner"
+                        {relType === "partner"
                           ? `Story Date ${birthText}`
+                          : relType === "friend"
+                          ? `Since ${birthText}`
+                          : relType === "self"
+                          ? `Started ${birthText}`
                           : `Born ${birthText}`}
                       </Text>
                     </View>
@@ -874,6 +933,25 @@ export default function ChildrenScreen() {
                     onPress={() => {
                       triggerHaptic("selection");
                       setEditRelationship(item.type);
+                      if (item.type === "partner") {
+                        const subj =
+                          editGender === "boy" ? "Boyfriend" : "Girlfriend";
+                        setEditSubjectRoleLabel(subj);
+                        setEditViewerRoleLabel(
+                          getReciprocalPartnerRole(subj, editGender)
+                        );
+                      } else if (item.type === "friend") {
+                        setEditSubjectRoleLabel("Best Friend");
+                        setEditViewerRoleLabel("Best Friend");
+                      } else if (item.type === "self") {
+                        setEditSubjectRoleLabel("Myself");
+                        setEditViewerRoleLabel("Author");
+                      } else {
+                        setEditSubjectRoleLabel(
+                          editGender === "boy" ? "Son" : "Daughter"
+                        );
+                        setEditViewerRoleLabel("Father");
+                      }
                     }}
                     className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
                       editRelationship === item.type
@@ -907,7 +985,7 @@ export default function ChildrenScreen() {
                 onChangeText={setEditFirstName}
                 placeholder={
                   editRelationship === "partner"
-                    ? "e.g. Maya or Sofia"
+                    ? "e.g. Amara or Tunde"
                     : editRelationship === "friend"
                     ? "e.g. Alex or Jordan"
                     : editRelationship === "self"
@@ -918,74 +996,215 @@ export default function ChildrenScreen() {
                 className="rounded-2xl border border-sand-border bg-surface px-4 py-3.5 font-serif text-lg text-ink"
               />
 
-              {/* Gender / Pronouns */}
-              <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-                {editRelationship === "child"
-                  ? "Daughter or Son?"
-                  : editRelationship === "partner"
-                  ? "Partner Pronouns"
-                  : "Pronouns"}
-              </Text>
-              <View className="flex-row gap-3">
-                <TouchableOpacity
-                  onPress={() => {
-                    triggerHaptic("selection");
-                    setEditGender("girl");
-                  }}
-                  className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
-                    editGender === "girl"
-                      ? "border-gold bg-gold/15"
-                      : "border-sand-border bg-surface"
-                  }`}
-                >
-                  <Text
-                    className={`font-sans text-sm font-semibold ${
-                      editGender === "girl" ? "text-[#A26D23]" : "text-ink"
-                    }`}
-                  >
-                    {editRelationship === "child"
-                      ? "Daughter (She/Her)"
-                      : editRelationship === "partner"
-                      ? "Girlfriend / Wife"
-                      : "She / Her"}
+              {/* Specific Role / Pronouns */}
+              {editRelationship === "partner" ? (
+                <>
+                  <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                    Who Are They to You?
                   </Text>
-                </TouchableOpacity>
+                  <View className="flex-row flex-wrap gap-2">
+                    {PARTNER_SUBJECT_ROLES.map((roleOpt) => {
+                      const isSelected = editSubjectRoleLabel === roleOpt;
+                      return (
+                        <TouchableOpacity
+                          key={roleOpt}
+                          onPress={() => {
+                            triggerHaptic("selection");
+                            setEditSubjectRoleLabel(roleOpt);
+                            const inferredGender = inferGenderFromRoleLabel(
+                              roleOpt,
+                              editGender
+                            );
+                            setEditGender(inferredGender);
+                            setEditViewerRoleLabel(
+                              getReciprocalPartnerRole(roleOpt, inferredGender)
+                            );
+                          }}
+                          className={`rounded-xl border px-3.5 py-2.5 ${
+                            isSelected
+                              ? "border-gold bg-gold/15"
+                              : "border-sand-border bg-surface"
+                          }`}
+                        >
+                          <Text
+                            className={`font-sans text-xs font-semibold ${
+                              isSelected ? "text-[#A26D23]" : "text-ink"
+                            }`}
+                          >
+                            {roleOpt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
 
-                <TouchableOpacity
-                  onPress={() => {
-                    triggerHaptic("selection");
-                    setEditGender("boy");
-                  }}
-                  className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
-                    editGender === "boy"
-                      ? "border-gold bg-gold/15"
-                      : "border-sand-border bg-surface"
-                  }`}
-                >
-                  <Text
-                    className={`font-sans text-sm font-semibold ${
-                      editGender === "boy" ? "text-[#A26D23]" : "text-ink"
-                    }`}
-                  >
-                    {editRelationship === "child"
-                      ? "Son (He/Him)"
-                      : editRelationship === "partner"
-                      ? "Boyfriend / Husband"
-                      : "He / Him"}
+                  <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                    Your Role (What They See on Their End)
                   </Text>
-                </TouchableOpacity>
-              </View>
+                  <View className="flex-row flex-wrap gap-2">
+                    {PARTNER_SUBJECT_ROLES.map((roleOpt) => {
+                      const isSelected = editViewerRoleLabel === roleOpt;
+                      return (
+                        <TouchableOpacity
+                          key={`viewer_${roleOpt}`}
+                          onPress={() => {
+                            triggerHaptic("selection");
+                            setEditViewerRoleLabel(roleOpt);
+                          }}
+                          className={`rounded-xl border px-3.5 py-2.5 ${
+                            isSelected
+                              ? "border-espresso bg-espresso"
+                              : "border-sand-border bg-surface"
+                          }`}
+                        >
+                          <Text
+                            className={`font-sans text-xs font-semibold ${
+                              isSelected ? "text-cream" : "text-ink"
+                            }`}
+                          >
+                            {roleOpt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : editRelationship === "friend" ? (
+                <>
+                  <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                    Friendship Role
+                  </Text>
+                  <View className="flex-row flex-wrap gap-2">
+                    {FRIEND_SUBJECT_ROLES.map((roleOpt) => {
+                      const isSelected = editSubjectRoleLabel === roleOpt;
+                      return (
+                        <TouchableOpacity
+                          key={roleOpt}
+                          onPress={() => {
+                            triggerHaptic("selection");
+                            setEditSubjectRoleLabel(roleOpt);
+                            setEditViewerRoleLabel(roleOpt);
+                          }}
+                          className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
+                            isSelected
+                              ? "border-gold bg-gold/15"
+                              : "border-sand-border bg-surface"
+                          }`}
+                        >
+                          <Text
+                            className={`font-sans text-xs font-semibold ${
+                              isSelected ? "text-[#A26D23]" : "text-ink"
+                            }`}
+                          >
+                            {roleOpt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : editRelationship === "child" ? (
+                <>
+                  <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                    Daughter or Son?
+                  </Text>
+                  <View className="flex-row gap-3">
+                    <TouchableOpacity
+                      onPress={() => {
+                        triggerHaptic("selection");
+                        setEditGender("girl");
+                        setEditSubjectRoleLabel("Daughter");
+                      }}
+                      className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
+                        editGender === "girl"
+                          ? "border-gold bg-gold/15"
+                          : "border-sand-border bg-surface"
+                      }`}
+                    >
+                      <Text
+                        className={`font-sans text-sm font-semibold ${
+                          editGender === "girl" ? "text-[#A26D23]" : "text-ink"
+                        }`}
+                      >
+                        Daughter (She/Her)
+                      </Text>
+                    </TouchableOpacity>
 
-              {/* Birth Date */}
+                    <TouchableOpacity
+                      onPress={() => {
+                        triggerHaptic("selection");
+                        setEditGender("boy");
+                        setEditSubjectRoleLabel("Son");
+                      }}
+                      className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
+                        editGender === "boy"
+                          ? "border-gold bg-gold/15"
+                          : "border-sand-border bg-surface"
+                      }`}
+                    >
+                      <Text
+                        className={`font-sans text-sm font-semibold ${
+                          editGender === "boy" ? "text-[#A26D23]" : "text-ink"
+                        }`}
+                      >
+                        Son (He/Him)
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                    Your Role in {editFirstName || "Child"}’s Archive
+                  </Text>
+                  <View className="flex-row gap-2">
+                    {CHILD_VIEWER_ROLES.map((roleOpt) => {
+                      const isSelected = editViewerRoleLabel === roleOpt;
+                      return (
+                        <TouchableOpacity
+                          key={roleOpt}
+                          onPress={() => {
+                            triggerHaptic("selection");
+                            setEditViewerRoleLabel(roleOpt);
+                          }}
+                          className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
+                            isSelected
+                              ? "border-espresso bg-espresso"
+                              : "border-sand-border bg-surface"
+                          }`}
+                        >
+                          <Text
+                            className={`font-sans text-xs font-semibold ${
+                              isSelected ? "text-cream" : "text-ink"
+                            }`}
+                          >
+                            {roleOpt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : null}
+
+              {/* Birth Date / Anniversary */}
               <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-                {editRelationship === "partner" ? "Anniversary or Birthday" : "Birth Date"}
+                {editRelationship === "partner"
+                  ? "Anniversary or Relationship Start Date"
+                  : editRelationship === "friend"
+                  ? "Friendship Start Date or Birthday"
+                  : "Birth Date"}
               </Text>
               <View className="mb-4">
                 <DateCalendarPicker
                   value={editBirthDate}
                   onChange={setEditBirthDate}
                   showAgeBanner
-                  bannerPrefix={editRelationship === "partner" ? "Story Date" : "Born"}
+                  bannerPrefix={
+                    editRelationship === "partner"
+                      ? "Story Date"
+                      : editRelationship === "friend"
+                      ? "Friends Since"
+                      : "Born"
+                  }
                 />
               </View>
 
@@ -1123,6 +1342,25 @@ export default function ChildrenScreen() {
                   onPress={() => {
                     triggerHaptic("selection");
                     setNewRelationship(item.type);
+                    if (item.type === "partner") {
+                      const subj =
+                        newGender === "boy" ? "Boyfriend" : "Girlfriend";
+                      setNewSubjectRoleLabel(subj);
+                      setNewViewerRoleLabel(
+                        getReciprocalPartnerRole(subj, newGender)
+                      );
+                    } else if (item.type === "friend") {
+                      setNewSubjectRoleLabel("Best Friend");
+                      setNewViewerRoleLabel("Best Friend");
+                    } else if (item.type === "self") {
+                      setNewSubjectRoleLabel("Myself");
+                      setNewViewerRoleLabel("Author");
+                    } else {
+                      setNewSubjectRoleLabel(
+                        newGender === "boy" ? "Son" : "Daughter"
+                      );
+                      setNewViewerRoleLabel("Father");
+                    }
                   }}
                   className={`px-3.5 py-2.5 rounded-xl border ${
                     newRelationship === item.type
@@ -1159,7 +1397,7 @@ export default function ChildrenScreen() {
               }}
               placeholder={
                 newRelationship === "partner"
-                  ? "e.g. Maya or Sofia"
+                  ? "e.g. Amara or Tunde"
                   : newRelationship === "friend"
                   ? "e.g. Alex or Jordan"
                   : "e.g. Maya or Kael"
@@ -1176,74 +1414,215 @@ export default function ChildrenScreen() {
               </Text>
             ) : null}
 
-            {/* Gender */}
-            <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-              {newRelationship === "child"
-                ? "Daughter or Son?"
-                : newRelationship === "partner"
-                ? "Girlfriend or Boyfriend?"
-                : "Gender / Pronouns"}
-            </Text>
-            <View className="flex-row gap-3">
-              <TouchableOpacity
-                onPress={() => {
-                  triggerHaptic("selection");
-                  setNewGender("girl");
-                }}
-                className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
-                  newGender === "girl"
-                    ? "border-gold bg-gold/15"
-                    : "border-sand-border bg-surface"
-                }`}
-              >
-                <Text
-                  className={`font-sans text-sm font-semibold ${
-                    newGender === "girl" ? "text-[#A26D23]" : "text-ink"
-                  }`}
-                >
-                  {newRelationship === "child"
-                    ? "Daughter (She/Her)"
-                    : newRelationship === "partner"
-                    ? "Girlfriend / Her"
-                    : "She / Her"}
+            {/* Role & Pronouns */}
+            {newRelationship === "partner" ? (
+              <>
+                <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                  Who Is Your Partner to You?
                 </Text>
-              </TouchableOpacity>
+                <View className="flex-row flex-wrap gap-2">
+                  {PARTNER_SUBJECT_ROLES.map((roleOpt) => {
+                    const isSelected = newSubjectRoleLabel === roleOpt;
+                    return (
+                      <TouchableOpacity
+                        key={roleOpt}
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setNewSubjectRoleLabel(roleOpt);
+                          const inferredGender = inferGenderFromRoleLabel(
+                            roleOpt,
+                            newGender
+                          );
+                          setNewGender(inferredGender);
+                          setNewViewerRoleLabel(
+                            getReciprocalPartnerRole(roleOpt, inferredGender)
+                          );
+                        }}
+                        className={`rounded-xl border px-3.5 py-2.5 ${
+                          isSelected
+                            ? "border-gold bg-gold/15"
+                            : "border-sand-border bg-surface"
+                        }`}
+                      >
+                        <Text
+                          className={`font-sans text-xs font-semibold ${
+                            isSelected ? "text-[#A26D23]" : "text-ink"
+                          }`}
+                        >
+                          {roleOpt}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
 
-              <TouchableOpacity
-                onPress={() => {
-                  triggerHaptic("selection");
-                  setNewGender("boy");
-                }}
-                className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
-                  newGender === "boy"
-                    ? "border-gold bg-gold/15"
-                    : "border-sand-border bg-surface"
-                }`}
-              >
-                <Text
-                  className={`font-sans text-sm font-semibold ${
-                    newGender === "boy" ? "text-[#A26D23]" : "text-ink"
-                  }`}
-                >
-                  {newRelationship === "child"
-                    ? "Son (He/Him)"
-                    : newRelationship === "partner"
-                    ? "Boyfriend / Him"
-                    : "He / Him"}
+                <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                  Your Role (What They Will See on Their End)
                 </Text>
-              </TouchableOpacity>
-            </View>
+                <View className="flex-row flex-wrap gap-2">
+                  {PARTNER_SUBJECT_ROLES.map((roleOpt) => {
+                    const isSelected = newViewerRoleLabel === roleOpt;
+                    return (
+                      <TouchableOpacity
+                        key={`new_viewer_${roleOpt}`}
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setNewViewerRoleLabel(roleOpt);
+                        }}
+                        className={`rounded-xl border px-3.5 py-2.5 ${
+                          isSelected
+                            ? "border-espresso bg-espresso"
+                            : "border-sand-border bg-surface"
+                        }`}
+                      >
+                        <Text
+                          className={`font-sans text-xs font-semibold ${
+                            isSelected ? "text-cream" : "text-ink"
+                          }`}
+                        >
+                          {roleOpt}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            ) : newRelationship === "friend" ? (
+              <>
+                <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                  Friendship Role
+                </Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {FRIEND_SUBJECT_ROLES.map((roleOpt) => {
+                    const isSelected = newSubjectRoleLabel === roleOpt;
+                    return (
+                      <TouchableOpacity
+                        key={roleOpt}
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setNewSubjectRoleLabel(roleOpt);
+                          setNewViewerRoleLabel(roleOpt);
+                        }}
+                        className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
+                          isSelected
+                            ? "border-gold bg-gold/15"
+                            : "border-sand-border bg-surface"
+                        }`}
+                      >
+                        <Text
+                          className={`font-sans text-xs font-semibold ${
+                            isSelected ? "text-[#A26D23]" : "text-ink"
+                          }`}
+                        >
+                          {roleOpt}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            ) : newRelationship === "child" ? (
+              <>
+                <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                  Daughter or Son?
+                </Text>
+                <View className="flex-row gap-3">
+                  <TouchableOpacity
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setNewGender("girl");
+                      setNewSubjectRoleLabel("Daughter");
+                    }}
+                    className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
+                      newGender === "girl"
+                        ? "border-gold bg-gold/15"
+                        : "border-sand-border bg-surface"
+                    }`}
+                  >
+                    <Text
+                      className={`font-sans text-sm font-semibold ${
+                        newGender === "girl" ? "text-[#A26D23]" : "text-ink"
+                      }`}
+                    >
+                      Daughter (She/Her)
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => {
+                      triggerHaptic("selection");
+                      setNewGender("boy");
+                      setNewSubjectRoleLabel("Son");
+                    }}
+                    className={`flex-1 flex-row items-center justify-center gap-2 rounded-2xl border py-3.5 ${
+                      newGender === "boy"
+                        ? "border-gold bg-gold/15"
+                        : "border-sand-border bg-surface"
+                    }`}
+                  >
+                    <Text
+                      className={`font-sans text-sm font-semibold ${
+                        newGender === "boy" ? "text-[#A26D23]" : "text-ink"
+                      }`}
+                    >
+                      Son (He/Him)
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
+                  Your Role
+                </Text>
+                <View className="flex-row gap-2">
+                  {CHILD_VIEWER_ROLES.map((roleOpt) => {
+                    const isSelected = newViewerRoleLabel === roleOpt;
+                    return (
+                      <TouchableOpacity
+                        key={roleOpt}
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setNewViewerRoleLabel(roleOpt);
+                        }}
+                        className={`flex-1 items-center justify-center rounded-xl border py-2.5 ${
+                          isSelected
+                            ? "border-espresso bg-espresso"
+                            : "border-sand-border bg-surface"
+                        }`}
+                      >
+                        <Text
+                          className={`font-sans text-xs font-semibold ${
+                            isSelected ? "text-cream" : "text-ink"
+                          }`}
+                        >
+                          {roleOpt}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            ) : null}
 
             {/* Birth Date / Anniversary */}
             <Text className="mt-5 mb-2 font-mono text-xs uppercase tracking-wider text-ink-secondary">
-              {newRelationship === "partner" ? "Anniversary or Birthday" : "Birth Date"}
+              {newRelationship === "partner"
+                ? "Anniversary or Relationship Start Date"
+                : newRelationship === "friend"
+                ? "Friendship Start Date or Birthday"
+                : "Birth Date"}
             </Text>
             <View className="mb-4">
               <DateCalendarPicker
                 value={newBirthDate}
                 onChange={setNewBirthDate}
                 showAgeBanner
-                bannerPrefix="Born"
+                bannerPrefix={
+                  newRelationship === "partner"
+                    ? "Story Date"
+                    : newRelationship === "friend"
+                    ? "Friends Since"
+                    : "Born"
+                }
               />
             </View>
           </ScrollView>

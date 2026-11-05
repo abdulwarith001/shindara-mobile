@@ -1,6 +1,7 @@
 import { apiSlice } from "./apiSlice";
 import { TokenManager } from "../services/TokenManager";
 import { setActiveChild, setAuthenticatedUser } from "./globalAuthSlice";
+import { RelationshipType } from "../data/types";
 
 export interface InviteLookupResponse {
   code: string;
@@ -8,7 +9,10 @@ export interface InviteLookupResponse {
   inviterRole: string;
   childName: string;
   childBirthYear: number;
-  role: "Co-Parent" | "Family";
+  role: "Co-Parent" | "Family" | "Contributor" | "Viewer" | "Beneficiary";
+  relationshipType?: RelationshipType;
+  targetGender?: string;
+  suggestedRoleLabel?: string;
   status: "pending" | "claimed" | "declined" | "expired";
   expiresAt: string;
 }
@@ -62,7 +66,7 @@ export const inviteApiSlice = apiSlice.injectEndpoints({
 
     claimInviteExisting: builder.mutation<
       { invite: any; child?: any },
-      { code: string }
+      { code: string; roleLabel?: string }
     >({
       query: (data) => ({
         url: "/invite/claim/existing",

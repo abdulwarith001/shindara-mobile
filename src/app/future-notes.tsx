@@ -393,7 +393,8 @@ export default function FutureNotesScreen() {
 
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
   const childId = child?._id || "";
-  const childName = child?.firstName || "Child";
+  const childName = child?.firstName || "Keepsake";
+  const relationshipType = child?.relationshipType || "child";
   const isViewer =
     child?.userAccessRole === "viewer" || child?.isReadOnly === true;
 
@@ -603,7 +604,13 @@ export default function FutureNotesScreen() {
               No Letters Sealed Yet
             </Text>
             <Text className="mt-2 font-sans text-sm text-ink-secondary text-center leading-relaxed max-w-[280px]">
-              Pen an intimate letter or wisdom for {childName} to be sealed with red wax and opened on their 18th birthday or graduation day.
+              {relationshipType === "partner"
+                ? `Pen an intimate love note or future letter for ${childName} to be sealed with red wax and opened on a future anniversary or milestone.`
+                : relationshipType === "friend"
+                ? `Pen a note for ${childName} to be sealed with red wax and opened on a future birthday or friendship milestone.`
+                : relationshipType === "self"
+                ? `Write a letter to your future self, sealed with red wax until the milestone date you choose.`
+                : `Pen an intimate letter or wisdom for ${childName} to be sealed with red wax and opened on their 18th birthday or graduation day.`}
             </Text>
             {!isViewer ? (
               <View className="mt-6 w-full max-w-[220px]">

@@ -57,7 +57,13 @@ import {
   triggerHaptic,
 } from "../components/ui";
 import { ArchiveAssets, ArchiveColors } from "../constants/theme";
-import { ChildGender, getChildPronouns, RelationshipType } from "../data/types";
+import {
+  ChildGender,
+  getChildPronouns,
+  getReciprocalPartnerRole,
+  inferGenderFromRoleLabel,
+  RelationshipType,
+} from "../data/types";
 import {
   useCreateSessionMutation,
   useRegisterMutation,
@@ -173,6 +179,8 @@ function OnboardingScreen() {
   const [relationshipType, setRelationshipType] = useState<RelationshipType>("child");
   const [childName, setChildName] = useState("");
   const [childGender, setChildGender] = useState<ChildGender>("girl");
+  const [subjectRoleLabel, setSubjectRoleLabel] = useState<string>("Daughter");
+  const [creatorRoleLabel, setCreatorRoleLabel] = useState<string>("Father");
   const [selectedRole, setSelectedRole] = useState<ArchivistRole>("dad");
   const [parentName, setParentName] = useState("");
   const [parentNameError, setParentNameError] = useState("");
@@ -329,10 +337,21 @@ function OnboardingScreen() {
           relationshipType === "child"
             ? roleLabel
             : relationshipType === "partner"
-            ? "Partner"
+            ? creatorRoleLabel || getReciprocalPartnerRole(subjectRoleLabel, childGender)
             : relationshipType === "friend"
-            ? "Friend"
-            : "Archivist";
+            ? creatorRoleLabel || "Best Friend"
+            : "Author";
+
+        const resolvedSubjectRoleLabel =
+          relationshipType === "child"
+            ? childGender === "boy" || childGender === "male"
+              ? "Son"
+              : "Daughter"
+            : relationshipType === "partner"
+            ? subjectRoleLabel || (childGender === "boy" || childGender === "male" ? "Boyfriend" : "Girlfriend")
+            : relationshipType === "friend"
+            ? subjectRoleLabel || "Best Friend"
+            : "Myself";
 
         const registrationName =
           relationshipType === "self"
@@ -369,6 +388,8 @@ function OnboardingScreen() {
           firstName: childName.trim() || defaultFirstName,
           relationshipType,
           gender: childGender,
+          subjectRoleLabel: resolvedSubjectRoleLabel,
+          creatorRoleLabel: userRoleLabel,
           birthDate: {
             year: birthDate.year,
             monthIndex: birthDate.monthIndex,
@@ -757,6 +778,31 @@ function OnboardingScreen() {
                           onPress={() => {
                             triggerHaptic("selection");
                             setRelationshipType(option.type);
+                            if (option.type === "partner") {
+                              const nextSubRole =
+                                childGender === "boy" || childGender === "male"
+                                  ? "Boyfriend"
+                                  : "Girlfriend";
+                              setSubjectRoleLabel(nextSubRole);
+                              setCreatorRoleLabel(
+                                getReciprocalPartnerRole(nextSubRole, childGender)
+                              );
+                            } else if (option.type === "friend") {
+                              setSubjectRoleLabel("Best Friend");
+                              setCreatorRoleLabel("Best Friend");
+                            } else if (option.type === "child") {
+                              setSubjectRoleLabel(
+                                childGender === "boy" || childGender === "male"
+                                  ? "Son"
+                                  : "Daughter"
+                              );
+                              setCreatorRoleLabel(
+                                selectedRole === "dad" ? "Father" : "Mother"
+                              );
+                            } else {
+                              setSubjectRoleLabel("Myself");
+                              setCreatorRoleLabel("Author");
+                            }
                           }}
                           className={`h-[180px] justify-between rounded-3xl border bg-surface p-4 shadow-sm active:opacity-90 ${
                             isSelected
@@ -900,94 +946,188 @@ function OnboardingScreen() {
                   </Text>
                 </Animated.View>
 
-                {/* Gender / Pronoun Options */}
+                {/* Gender / Pronoun & Role Options */}
                 <Animated.View
                   entering={FadeInDown.delay(180)
                     .duration(440)
                     .easing(LUXURY_EASING)}
                   className="gap-3 mb-6"
                 >
-                  <Pressable
-                    onPress={() => {
-                      triggerHaptic("selection");
-                      setChildGender("girl");
-                    }}
-                    className={`flex-row items-center justify-between rounded-2xl border px-5 py-4 active:opacity-90 ${
-                      childGender === "girl"
-                        ? "border-ochre bg-ochre-soft/50"
-                        : "border-stone-line bg-surface"
-                    }`}
-                  >
-                    <View className="flex-row items-center gap-3">
-                      <View className="h-10 w-10 items-center justify-center rounded-xl bg-sand">
-                        <Heart size={18} color="#C5934B" />
+                  {relationshipType === "partner" ? (
+                    <View>
+                      <Text className="mb-2 font-mono text-[10px] uppercase tracking-wider text-ink-secondary px-1">
+                        Who are they to you?
+                      </Text>
+                      <View className="flex-row flex-wrap gap-2 mb-4">
+                        {(
+                          [
+                            "Girlfriend",
+                            "Boyfriend",
+                            "Wife",
+                            "Husband",
+                            "Fiancée",
+                            "Fiancé",
+                            "Partner",
+                          ] as const
+                        ).map((roleOpt) => {
+                          const isSelected = subjectRoleLabel === roleOpt;
+                          return (
+                            <Pressable
+                              key={roleOpt}
+                              onPress={() => {
+                                triggerHaptic("selection");
+                                const inferred = inferGenderFromRoleLabel(
+                                  roleOpt,
+                                  childGender
+                                );
+                                setChildGender(inferred);
+                                setSubjectRoleLabel(roleOpt);
+                                setCreatorRoleLabel(
+                                  getReciprocalPartnerRole(roleOpt, inferred)
+                                );
+                              }}
+                              className={`rounded-2xl border px-4 py-3 active:opacity-90 ${
+                                isSelected
+                                  ? "border-ochre bg-ochre-soft/60"
+                                  : "border-stone-line bg-surface"
+                              }`}
+                            >
+                              <Text
+                                className={`font-serif text-sm font-semibold ${
+                                  isSelected ? "text-[#A26D23]" : "text-ink"
+                                }`}
+                              >
+                                {roleOpt}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
                       </View>
-                      <View>
-                        <Text className="font-serif text-base font-semibold text-ink">
-                          {relationshipType === "child"
-                            ? "Daughter"
-                            : relationshipType === "partner"
-                            ? "Girlfriend / Wife"
-                            : "Female"}
-                        </Text>
-                        <Text className="font-sans text-xs text-ink-secondary">
-                          She / Her
-                        </Text>
-                      </View>
-                    </View>
-                    <View
-                      className={`h-5 w-5 items-center justify-center rounded-full border ${
-                        childGender === "girl"
-                          ? "border-ochre bg-ochre"
-                          : "border-stone-line bg-canvas"
-                      }`}
-                    >
-                      {childGender === "girl" && (
-                        <Check size={11} color={ArchiveColors.cream} strokeWidth={3} />
-                      )}
-                    </View>
-                  </Pressable>
 
-                  <Pressable
-                    onPress={() => {
-                      triggerHaptic("selection");
-                      setChildGender("boy");
-                    }}
-                    className={`flex-row items-center justify-between rounded-2xl border px-5 py-4 active:opacity-90 ${
-                      childGender === "boy"
-                        ? "border-ochre bg-ochre-soft/50"
-                        : "border-stone-line bg-surface"
-                    }`}
-                  >
-                    <View className="flex-row items-center gap-3">
-                      <View className="h-10 w-10 items-center justify-center rounded-xl bg-sand">
-                        <User size={18} color="#C5934B" />
-                      </View>
-                      <View>
-                        <Text className="font-serif text-base font-semibold text-ink">
-                          {relationshipType === "child"
-                            ? "Son"
-                            : relationshipType === "partner"
-                            ? "Boyfriend / Husband"
-                            : "Male"}
-                        </Text>
-                        <Text className="font-sans text-xs text-ink-secondary">
-                          He / Him
-                        </Text>
+                      <Text className="mb-2 font-mono text-[10px] uppercase tracking-wider text-ink-secondary px-1">
+                        And who are you to them?
+                      </Text>
+                      <View className="flex-row flex-wrap gap-2">
+                        {(
+                          [
+                            "Boyfriend",
+                            "Girlfriend",
+                            "Husband",
+                            "Wife",
+                            "Fiancé",
+                            "Fiancée",
+                            "Partner",
+                          ] as const
+                        ).map((myRoleOpt) => {
+                          const isSelected = creatorRoleLabel === myRoleOpt;
+                          return (
+                            <Pressable
+                              key={myRoleOpt}
+                              onPress={() => {
+                                triggerHaptic("selection");
+                                setCreatorRoleLabel(myRoleOpt);
+                              }}
+                              className={`rounded-2xl border px-3.5 py-2.5 active:opacity-90 ${
+                                isSelected
+                                  ? "border-espresso bg-espresso"
+                                  : "border-stone-line bg-surface"
+                              }`}
+                            >
+                              <Text
+                                className={`font-sans text-xs font-semibold ${
+                                  isSelected ? "text-cream" : "text-ink"
+                                }`}
+                              >
+                                {myRoleOpt}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
                       </View>
                     </View>
-                    <View
-                      className={`h-5 w-5 items-center justify-center rounded-full border ${
-                        childGender === "boy"
-                          ? "border-ochre bg-ochre"
-                          : "border-stone-line bg-canvas"
-                      }`}
-                    >
-                      {childGender === "boy" && (
-                        <Check size={11} color={ArchiveColors.cream} strokeWidth={3} />
-                      )}
-                    </View>
-                  </Pressable>
+                  ) : (
+                    <>
+                      <Pressable
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setChildGender("girl");
+                          if (relationshipType === "child") {
+                            setSubjectRoleLabel("Daughter");
+                          }
+                        }}
+                        className={`flex-row items-center justify-between rounded-2xl border px-5 py-4 active:opacity-90 ${
+                          childGender === "girl"
+                            ? "border-ochre bg-ochre-soft/50"
+                            : "border-stone-line bg-surface"
+                        }`}
+                      >
+                        <View className="flex-row items-center gap-3">
+                          <View className="h-10 w-10 items-center justify-center rounded-xl bg-sand">
+                            <Heart size={18} color="#C5934B" />
+                          </View>
+                          <View>
+                            <Text className="font-serif text-base font-semibold text-ink">
+                              {relationshipType === "child" ? "Daughter" : "Female"}
+                            </Text>
+                            <Text className="font-sans text-xs text-ink-secondary">
+                              She / Her
+                            </Text>
+                          </View>
+                        </View>
+                        <View
+                          className={`h-5 w-5 items-center justify-center rounded-full border ${
+                            childGender === "girl"
+                              ? "border-ochre bg-ochre"
+                              : "border-stone-line bg-canvas"
+                          }`}
+                        >
+                          {childGender === "girl" && (
+                            <Check size={11} color={ArchiveColors.cream} strokeWidth={3} />
+                          )}
+                        </View>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => {
+                          triggerHaptic("selection");
+                          setChildGender("boy");
+                          if (relationshipType === "child") {
+                            setSubjectRoleLabel("Son");
+                          }
+                        }}
+                        className={`flex-row items-center justify-between rounded-2xl border px-5 py-4 active:opacity-90 ${
+                          childGender === "boy"
+                            ? "border-ochre bg-ochre-soft/50"
+                            : "border-stone-line bg-surface"
+                        }`}
+                      >
+                        <View className="flex-row items-center gap-3">
+                          <View className="h-10 w-10 items-center justify-center rounded-xl bg-sand">
+                            <User size={18} color="#C5934B" />
+                          </View>
+                          <View>
+                            <Text className="font-serif text-base font-semibold text-ink">
+                              {relationshipType === "child" ? "Son" : "Male"}
+                            </Text>
+                            <Text className="font-sans text-xs text-ink-secondary">
+                              He / Him
+                            </Text>
+                          </View>
+                        </View>
+                        <View
+                          className={`h-5 w-5 items-center justify-center rounded-full border ${
+                            childGender === "boy"
+                              ? "border-ochre bg-ochre"
+                              : "border-stone-line bg-canvas"
+                          }`}
+                        >
+                          {childGender === "boy" && (
+                            <Check size={11} color={ArchiveColors.cream} strokeWidth={3} />
+                          )}
+                        </View>
+                      </Pressable>
+                    </>
+                  )}
                 </Animated.View>
               </View>
 

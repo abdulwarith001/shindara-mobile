@@ -24,6 +24,7 @@ import { Provider, useSelector } from "react-redux";
 import { store, RootState } from "../store/store";
 import { ArchiveColors } from "../constants/theme";
 import { AuthBootstrap } from "../components/AuthBootstrap";
+import { OfflineSyncManager } from "../components/OfflineSyncManager";
 import { VaultLockOverlay } from "../components/VaultLockOverlay";
 
 SplashScreen.preventAutoHideAsync();
@@ -146,6 +147,7 @@ export default function RootLayout() {
   return (
     <Provider store={store}>
       <AuthBootstrap />
+      <OfflineSyncManager />
       <RootNavigator fontsLoaded={fontsLoaded} fontError={fontError} />
       <VaultLockOverlay />
     </Provider>

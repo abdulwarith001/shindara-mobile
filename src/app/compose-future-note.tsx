@@ -34,11 +34,12 @@ import {
 interface MilestonePreset {
   label: string;
   targetAge?: number;
+  yearsFromNow?: number;
   fixedMonth?: number; // 0-indexed
   fixedDay?: number;
 }
 
-const MILESTONE_PRESETS: MilestonePreset[] = [
+const CHILD_MILESTONE_PRESETS: MilestonePreset[] = [
   { label: "16th Birthday", targetAge: 16 },
   { label: "18th Birthday", targetAge: 18 },
   { label: "21st Birthday", targetAge: 21 },
@@ -49,29 +50,69 @@ const MILESTONE_PRESETS: MilestonePreset[] = [
   { label: "Custom Date" },
 ];
 
+const PARTNER_MILESTONE_PRESETS: MilestonePreset[] = [
+  { label: "Next Anniversary", yearsFromNow: 1 },
+  { label: "1 Year From Today", yearsFromNow: 1 },
+  { label: "Our Wedding Day", yearsFromNow: 2 },
+  { label: "5th Anniversary", yearsFromNow: 5 },
+  { label: "First Home", yearsFromNow: 3 },
+  { label: "Custom Date" },
+];
+
+const FRIEND_MILESTONE_PRESETS: MilestonePreset[] = [
+  { label: "Next Birthday", yearsFromNow: 1 },
+  { label: "1 Year From Today", yearsFromNow: 1 },
+  { label: "5 Years of Friendship", yearsFromNow: 5 },
+  { label: "Wedding Day", yearsFromNow: 3 },
+  { label: "Custom Date" },
+];
+
+const SELF_MILESTONE_PRESETS: MilestonePreset[] = [
+  { label: "1 Year From Today", yearsFromNow: 1 },
+  { label: "5 Years From Today", yearsFromNow: 5 },
+  { label: "Next Birthday", yearsFromNow: 1 },
+  { label: "Custom Date" },
+];
+
 export default function ComposeFutureNoteScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
   const child = useSelector((state: RootState) => state.globalAuth.activeChild);
   const childId = child?._id || "";
-  const childName = child?.firstName || "Child";
+  const childName = child?.firstName || "Keepsake";
+  const relationshipType = child?.relationshipType || "child";
+
+  const milestonePresets = useMemo(() => {
+    if (relationshipType === "partner") return PARTNER_MILESTONE_PRESETS;
+    if (relationshipType === "friend") return FRIEND_MILESTONE_PRESETS;
+    if (relationshipType === "self") return SELF_MILESTONE_PRESETS;
+    return CHILD_MILESTONE_PRESETS;
+  }, [relationshipType]);
 
   const [createCapsule, { isLoading: isSealing }] = useCreateCapsuleMutation();
 
-  const [selectedMilestone, setSelectedMilestone] = useState("18th Birthday");
+  const initialMilestone = milestonePresets[0]?.label || "1 Year From Today";
+  const [selectedMilestone, setSelectedMilestone] = useState(initialMilestone);
   const [customMilestone, setCustomMilestone] = useState("");
-  const [title, setTitle] = useState("For your 18th Birthday");
+  const [title, setTitle] = useState(
+    relationshipType === "partner"
+      ? "For Our Next Anniversary"
+      : relationshipType === "self"
+      ? "A Letter to Future Me"
+      : `For your ${initialMilestone}`
+  );
   const [content, setContent] = useState("");
   const [showDatePicker, setShowDatePicker] = useState(false);
 
-  // Compute default unlock date based on child's birth date
-  const birthYear = child?.birthDate?.year || new Date().getFullYear();
-  const birthMonth = child?.birthDate?.monthIndex || 0;
-  const birthDay = child?.birthDate?.day || 1;
+  // Compute default unlock date based on child's birth/milestone date
+  const nowYear = new Date().getFullYear();
+  const birthYear = child?.birthDate?.year || nowYear;
+  const birthMonth = child?.birthDate?.monthIndex ?? new Date().getMonth();
+  const birthDay = child?.birthDate?.day || new Date().getDate();
 
   const [dateValue, setDateValue] = useState<CalendarDateValue>({
-    year: birthYear + 18,
+    year: relationshipType === "child" ? birthYear + 18 : nowYear + 1,
     monthIndex: birthMonth,
     day: birthDay,
   });
@@ -91,9 +132,26 @@ export default function ComposeFutureNoteScreen() {
         monthIndex: targetMonth,
         day: targetDay,
       });
+    } else if (preset.yearsFromNow) {
+      const today = new Date();
+      setDateValue({
+        year: today.getFullYear() + preset.yearsFromNow,
+        monthIndex:
+          preset.label.includes("Anniversary") || preset.label.includes("Birthday")
+            ? birthMonth
+            : today.getMonth(),
+        day:
+          preset.label.includes("Anniversary") || preset.label.includes("Birthday")
+            ? birthDay
+            : today.getDate(),
+      });
     }
 
-    setTitle(`For your ${preset.label}`);
+    setTitle(
+      relationshipType === "self"
+        ? `For ${preset.label}`
+        : `For ${preset.label.startsWith("Our ") ? preset.label : `your ${preset.label}`}`
+    );
   };
 
   const unlockDateIso = useMemo(() => {
@@ -241,7 +299,7 @@ export default function ComposeFutureNoteScreen() {
           className="mb-4"
           contentContainerStyle={{ gap: 8 }}
         >
-          {MILESTONE_PRESETS.map((p) => {
+          {milestonePresets.map((p) => {
             const isSelected = selectedMilestone === p.label;
             return (
               <TouchableOpacity
@@ -358,7 +416,15 @@ export default function ComposeFutureNoteScreen() {
           <TextInput
             value={content}
             onChangeText={setContent}
-            placeholder={`Dear ${childName},\n\nAs I write this to you, you are laughing on the rug in your pajamas...`}
+            placeholder={
+              relationshipType === "partner"
+                ? `My dearest ${childName},\n\nWhen we open this letter together, I want you to remember how this chapter of our lives felt...`
+                : relationshipType === "friend"
+                ? `Dear ${childName},\n\nBy the time we unseal this note, we’ll have even more stories to laugh about...`
+                : relationshipType === "self"
+                ? `Dear Future Me,\n\nRight now, this is what matters most to me and what I hope you carry forward...`
+                : `Dear ${childName},\n\nAs I write this to you, you are laughing on the rug in your pajamas...`
+            }
             placeholderTextColor="#9C9488"
             multiline
             numberOfLines={10}
