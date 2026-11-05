@@ -46,6 +46,8 @@ export interface ChapterPrologueLeafProps {
   assetKey?: "hero" | "connected" | null;
   refreshControl?: React.ReactElement;
   onPressPhoto?: (uri: string) => void;
+  canEditChapter?: boolean;
+  onPressEditChapter?: () => void;
 }
 
 export function ChapterPrologueLeaf({
@@ -58,6 +60,8 @@ export function ChapterPrologueLeaf({
   assetKey,
   refreshControl,
   onPressPhoto,
+  canEditChapter = false,
+  onPressEditChapter,
 }: ChapterPrologueLeafProps) {
   return (
     <View style={{ width: screenWidth }} className="flex-1 px-6 justify-between">
@@ -141,12 +145,37 @@ export function ChapterPrologueLeaf({
           {node.locationName ? (
             <>
               <Text className="font-sans text-xs text-ink-muted">·</Text>
-              <View className="flex-row items-center">
+              <Pressable
+                disabled={!canEditChapter || !onPressEditChapter}
+                onPress={() => {
+                  triggerHaptic("light");
+                  onPressEditChapter?.();
+                }}
+                hitSlop={8}
+                className="flex-row items-center rounded-full bg-sand/70 px-2.5 py-0.5 active:opacity-70"
+              >
                 <MapPin size={11} color={ArchiveColors.ochre} />
                 <Text className="ml-1 font-sans text-xs text-ochre">
                   {node.locationName}
                 </Text>
-              </View>
+              </Pressable>
+            </>
+          ) : canEditChapter && onPressEditChapter ? (
+            <>
+              <Text className="font-sans text-xs text-ink-muted">·</Text>
+              <Pressable
+                onPress={() => {
+                  triggerHaptic("light");
+                  onPressEditChapter();
+                }}
+                hitSlop={8}
+                className="flex-row items-center rounded-full bg-sand/60 px-2.5 py-0.5 active:opacity-70"
+              >
+                <MapPin size={11} color={ArchiveColors.ochre} />
+                <Text className="ml-1 font-sans text-xs text-ochre">
+                  + Add location
+                </Text>
+              </Pressable>
             </>
           ) : null}
         </View>

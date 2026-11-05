@@ -305,8 +305,8 @@ export default function MemoryDetailScreen() {
         id: node._id,
         body: {
           title: chapterTitle.trim(),
-          description: chapterDescription.trim() || undefined,
-          locationName: chapterLocation.trim() || undefined,
+          description: chapterDescription.trim(),
+          locationName: chapterLocation.trim(),
         },
       }).unwrap();
       setIsEditChapterOpen(false);
@@ -393,6 +393,15 @@ export default function MemoryDetailScreen() {
   const isCreatorOrCoParent =
     userAccessRole === "creator" || userAccessRole === "co_parent";
 
+  const canEditChapter = useMemo(() => {
+    if (isViewer) return false;
+    if (isCreatorOrCoParent) return true;
+    if (isContributor) {
+      return String(node?.capturedBy?.memberId) === String(user?._id);
+    }
+    return false;
+  }, [isViewer, isCreatorOrCoParent, isContributor, node?.capturedBy?.memberId, user?._id]);
+
   const canEditCurrentLeaf = useMemo(() => {
     if (isViewer) return false;
     if (isCreatorOrCoParent) return true;
@@ -427,11 +436,11 @@ export default function MemoryDetailScreen() {
       options.push("Add Moment to Chapter");
       addIndex = options.length - 1;
     }
-    if (canEditCurrentLeaf) {
+    if (canEditChapter) {
       options.push("Edit Chapter Details");
       editIndex = options.length - 1;
     }
-    if (canDeleteCurrentLeaf) {
+    if (canEditChapter) {
       options.push("Delete Chapter");
       deleteIndex = options.length - 1;
     }
@@ -570,6 +579,8 @@ export default function MemoryDetailScreen() {
                     assetKey={coverAssetKey}
                     refreshControl={refreshControlElement}
                     onPressPhoto={setFullscreenPhotoUri}
+                    canEditChapter={canEditChapter}
+                    onPressEditChapter={handleOpenEditChapter}
                   />
                 );
               }
@@ -786,7 +797,7 @@ export default function MemoryDetailScreen() {
                 </TouchableOpacity>
               )}
 
-              {canEditCurrentLeaf && (
+              {canEditChapter && (
                 <TouchableOpacity
                   className="flex-row items-center py-3.5 border-b border-sand-border active:opacity-70"
                   onPress={() => {
@@ -802,7 +813,7 @@ export default function MemoryDetailScreen() {
                 </TouchableOpacity>
               )}
 
-              {canDeleteCurrentLeaf && (
+              {canEditChapter && (
                 <TouchableOpacity
                   className="flex-row items-center py-3.5 border-b border-sand-border active:opacity-70"
                   onPress={() => {
